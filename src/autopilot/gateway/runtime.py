@@ -203,3 +203,31 @@ def _format_image_and_text(resp: dict[str, Any], default_text: str = "") -> list
 
     results.append(_text("\n".join(summary_lines)))
     return results
+
+
+def _format_refusal(resp: dict[str, Any]) -> str:
+    """Renders a guard refusal so the model knows not to work around it.
+
+    Told apart from a plain error on purpose. An error says the action failed and may
+    be retried with different parameters; a refusal says this target is off limits,
+    and retrying it is not a solution.
+    """
+    return (
+        f"ОТКАЗАНО СЛОЕМ БЕЗОПАСНОСТИ ({resp.get('guard', 'guard')}): "
+        f"{resp.get('message', '')}"
+    )
+
+
+def _format_dry_run(resp: dict[str, Any]) -> str:
+    """Renders a dry run: what would be acted on, and how it was classified."""
+    d = resp.get("data", {})
+    lines = [
+        "DRY RUN — ничего не выполнено.",
+        f"  цель: {d.get('resolved_name') or d.get('app') or '?'} "
+        f"(pid {d.get('resolved_pid')}, приложение {d.get('app') or '?'})",
+        f"  уровень риска: {d.get('risk_level')} — {d.get('risk_reason')}",
+        f"  пригодно для пакета: {'да' if d.get('batchable') else 'нет'}",
+    ]
+    if d.get("message"):
+        lines.append(f"  {d['message']}")
+    return "\n".join(lines)

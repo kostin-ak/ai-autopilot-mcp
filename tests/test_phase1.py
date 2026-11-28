@@ -476,6 +476,7 @@ class TestGateway:
             assert not schema, f"{name} publishes an output_schema -> frame duplication"
 
     def test_no_structured_content_duplication(self, monkeypatch):
+        from autopilot.gateway import runtime
         from autopilot.gateway import server as mcp_server
 
         fake = base64.b64encode(b"\x9d" * 100_000).decode()
@@ -493,7 +494,7 @@ class TestGateway:
                 },
             }
 
-        monkeypatch.setattr(mcp_server, "_send_daemon_request", fake_request)
+        monkeypatch.setattr(runtime, "_send_daemon_request", fake_request)
 
         async def run():
             r = await mcp_server.mcp.call_tool("get_screen_state", {})
@@ -541,6 +542,7 @@ class TestGateway:
         assert schema, "a short string should not lose its output_schema"
 
     def test_text_tool_call_emits_no_structured_content(self, monkeypatch):
+        from autopilot.gateway import runtime
         from autopilot.gateway import server as mcp_server
 
         async def fake_request(action, params):
@@ -560,7 +562,7 @@ class TestGateway:
                 },
             }
 
-        monkeypatch.setattr(mcp_server, "_send_daemon_request", fake_request)
+        monkeypatch.setattr(runtime, "_send_daemon_request", fake_request)
 
         async def run():
             return await mcp_server.mcp.call_tool("read_terminal", {})

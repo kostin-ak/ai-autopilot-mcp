@@ -225,6 +225,7 @@ class TestTheFieldIsVisible:
         about the text the model actually receives rather than about a helper."""
         import asyncio
 
+        from autopilot.gateway import runtime
         from autopilot.gateway import server as mcp_server
 
         payload = {
@@ -248,7 +249,7 @@ class TestTheFieldIsVisible:
         async def fake_request(_action, _params):
             return payload
 
-        monkeypatch.setattr(mcp_server, "_send_daemon_request", fake_request)
+        monkeypatch.setattr(runtime, "_send_daemon_request", fake_request)
         text = asyncio.run(mcp_server.list_windows_and_monitors())
 
         lines = [ln for ln in text.splitlines() if ln.startswith("- handle=")]
