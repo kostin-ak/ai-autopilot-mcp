@@ -80,6 +80,7 @@ py-modules = [
     "risk",
     "session_state",
     "single_instance",
+    "task_memory",
     "uia_client",
     "virtual_desktop",
     "vision_engine",

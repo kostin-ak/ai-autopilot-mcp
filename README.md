@@ -147,7 +147,7 @@ claude mcp add desktop-autopilot -- "C:\path\to\ai-autopilot-mcp\.venv\Scripts\a
 
 ## Справочник инструментов (Tools API)
 
-Всего 36 инструментов. Описания инструментов, которые видит модель, на английском;
+Всего 40 инструментов. Описания инструментов, которые видит модель, на английском;
 строки, возвращаемые человеку, на русском.
 
 Во всех инструментах, возвращающих снимок, координаты указываются **в масштабе
@@ -251,7 +251,7 @@ Win32, pid, границы, индекс монитора и признак `on_
 переключает все фильтры на точное сравнение. Поиск не трогает курсор и доступен
 во время `USER_OVERRIDE`.
 
-### `find_and_act(action, name=None, role=None, automation_id=None, element_class=None, exact=False, enabled_only=True, max_results=10, hwnd=None, window_title=None, window_class=None, text=None, value=None, time_budget_ms=None, max_nodes=None, max_depth=None, max_retries=2, dry_run=False, allow_host_input=False)` -> `str`
+### `find_and_act(action, name=None, role=None, automation_id=None, element_class=None, exact=False, enabled_only=True, max_results=10, hwnd=None, window_title=None, window_class=None, text=None, value=None, time_budget_ms=None, max_nodes=None, max_depth=None, max_retries=2, task=None, landmark=None, dry_run=False, allow_host_input=False)` -> `str`
 
 Поиск однозначного элемента, действие над ним и повторный поиск с отчётом об
 изменениях. Это интерфейс восстановления после перерисованного дерева: если
@@ -266,6 +266,34 @@ Win32, pid, границы, индекс монитора и признак `on_
 состояние приложения, поэтому сериализуется с вводом и недоступен во время
 `USER_OVERRIDE`.
 
+`task` и `landmark` вместе заменяют критерии поиска сохранённым ориентиром: берутся
+его фильтры и handle окна. Явные критерии в вызове имеют приоритет.
+
+### `remember_task(name, goal=None, hwnd=None, window_title=None, window_class=None, landmarks=None, expectations=None, notes=None, replace=False)` -> `str`
+
+Именованная память проверенных фактов: цель, выбранное окно, семантические
+ориентиры и прочитанные состояния. Это не кэш скриншотов. Каждый `landmark` содержит
+`name`, `path` и `criteria` в формате `find_element`; демон проверяет, что путь
+разрешается сейчас. Каждое ожидание содержит `name`, `path` или `landmark`, `op`
+(`equals`, `contains`, `exists`, `not_exists`) и `value` для текстовых операций;
+неподтверждённое перечитыванием состояние сохранять нельзя. По умолчанию факты
+объединяются, `replace=True` очищает прежние.
+
+### `recall_task(name, verify=True)` -> `str`
+
+Возвращает задачу по имени и по умолчанию перепроверяет факты на текущем рабочем
+столе. Закрытое окно, устаревший путь, сдвинутый элемент или изменившееся состояние
+сообщаются по имени: `stale`, `drifted`, `broken`. `verify=False` возвращает только
+сохранённые факты без обращения к UIA.
+
+### `forget_task(name)` -> `str`
+
+Удаляет одну задачу из памяти демона. Неизвестное имя — ошибка, а не тихий успех.
+
+### `list_tasks()` -> `str`
+
+Список задач с количеством ориентиров и состояний, от новых к старым.
+
 ### `launch_app(path, arguments=None, wait_s=5.0, attach=True, allow_host_launch=False)` -> `str`
 
 Запуск локального исполняемого файла без shell: `path` разрешается через PATH или
@@ -275,7 +303,9 @@ Win32, pid, границы, индекс монитора и признак `on_
 сериализуется с вводом и отклоняется во время `USER_OVERRIDE`.
 
 Запуск исполняемого файла хоста по умолчанию запрещён: новый PID не попадёт в
-дерево защиты, собранное при handshake. `allow_host_launch=True` — явное исключение.
+дерево защиты, собранное при handshake. Запрет относится только к процессам этого
+дерева, а не ко всем запущенным в системе: стороннее приложение можно запускать.
+`allow_host_launch=True` — явное исключение для самого хоста.
 
 ### `attach_window(hwnd=None, window_title=None, window_class=None)` -> `str`
 

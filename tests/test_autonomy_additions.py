@@ -18,6 +18,7 @@ from autopilot_daemon import (
     descendant_pids,
     node_matches_filters,
     normalize_find_filters,
+    protected_host_names,
     validate_input_sequence,
     validate_launch_request,
 )
@@ -156,6 +157,21 @@ def test_launch_window_lookup_includes_child_processes():
         99: (1, "other.exe"),
     }
     assert descendant_pids(10, table) == {10, 11, 12}
+
+
+def test_launch_guard_names_only_the_protected_tree():
+    """A process merely running elsewhere must not become a forbidden host app.
+
+    `names` is the whole process table; `pids` is the handshake-time host tree.
+    Conflating them refused an ordinary notepad launch once that process was
+    running anywhere on the machine.
+    """
+    tree = daemon.host_guard.HostTree(
+        root_pid=10, pids=frozenset({10, 11}),
+        names={10: "opencode.exe", 11: "python.exe", 99: "notepad.exe"},
+    )
+    assert protected_host_names(tree) == {"opencode.exe", "python.exe"}
+    assert protected_host_names(None) == set()
 
 
 def test_launch_request_refuses_a_host_executable(tmp_path, monkeypatch):

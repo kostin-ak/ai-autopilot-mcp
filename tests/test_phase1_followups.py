@@ -795,6 +795,7 @@ class TestToolDescriptions:
         "find_element", "find_and_act", "execute_input_sequence",
         "launch_app", "attach_window", "get_attached_window", "detach_window",
         "list_app_profiles", "get_app_profile",
+        "remember_task", "recall_task", "forget_task", "list_tasks",
     }
 
     def test_element_verbs_match_the_daemon_dispatch(self):
@@ -888,6 +889,11 @@ class TestToolDescriptions:
             "search plus a Class B action mutates application state and must stay "
             "blocked while a human has taken over"
         )
+        for action in ("remember_task", "recall_task", "forget_task", "list_tasks"):
+            assert action in daemon.NON_INPUT_ACTIONS, (
+                f"{action} only reads or updates daemon-local facts and must "
+                "remain available during USER_OVERRIDE"
+            )
         for action in ("element_action", "window_action", "write_terminal"):
             assert action not in daemon.NON_INPUT_ACTIONS, (
                 f"{action} changes application state and must not run during "
