@@ -794,6 +794,7 @@ class TestToolDescriptions:
         "hold_key", "wait",
         "find_element", "execute_input_sequence",
         "launch_app", "attach_window", "get_attached_window", "detach_window",
+        "list_app_profiles", "get_app_profile",
     }
 
     def test_element_verbs_match_the_daemon_dispatch(self):

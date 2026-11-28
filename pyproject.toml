@@ -64,6 +64,7 @@ autopilot-mcp = "mcp_server:main"
 # Плоская раскладка сохраняется намеренно: переход на src-layout отложен до
 # Фазы 2, когда появится слой UI Automation и число модулей вырастет.
 py-modules = [
+    "app_profiles",
     "audit",
     "autopilot_daemon",
     "browser_targets",

@@ -1040,6 +1040,91 @@ async def detach_window() -> str:
     return str(resp.get("data", {}).get("message", ""))
 
 
+def _format_app_profile(profile: dict) -> list[str]:
+    lines = [
+        f"Profile: {profile.get('key')} - {profile.get('label')}",
+        f"  tree: {profile.get('tree_class')}",
+        f"  observe: {', '.join(profile.get('observation_tools') or [])}",
+        f"  verbs: {', '.join(profile.get('verbs') or [])}",
+    ]
+    for landmark in profile.get("landmarks") or []:
+        filters = ", ".join(
+            f"{key}={value!r}" for key, value in (landmark.get("filters") or {}).items()
+        )
+        lines.append(
+            f"  landmark {landmark.get('name')}: {filters} "
+            f"({landmark.get('intent')})"
+        )
+    for hint in (profile.get("focus_hints") or [])[:3]:
+        lines.append(f"  focus: {hint}")
+    for trap in (profile.get("traps") or [])[:3]:
+        lines.append(f"  trap: {trap}")
+    return lines
+
+
+@mcp.tool(structured_output=False)
+async def list_app_profiles() -> str:
+    """Lists declarative application profiles available to the agent.
+
+    A profile is a set of reusable hints: how to recognize an application, which
+    observation tools fit it, which semantic landmarks are worth searching for,
+    and which traps were measured. It never grants application-specific commands;
+    the generic verbs remain the only way to act.
+    """
+    resp = await _send_daemon_request("list_app_profiles", {})
+    if resp.get("status") != "ok":
+        return f"ERROR: {resp.get('message', 'Unknown error')}"
+    d = resp.get("data", {})
+    lines = [str(d.get("message", ""))]
+    for profile in d.get("profiles") or []:
+        lines.extend(_format_app_profile(profile))
+    return "\n".join(lines)
+
+
+@mcp.tool(structured_output=False)
+async def get_app_profile(
+    name: str | None = None,
+    hwnd: int | None = None,
+    window_title: str | None = None,
+    window_class: str | None = None,
+) -> str:
+    """Returns an application profile by key, or recognizes one from a target window.
+
+    Recognition uses executable name and window class before localized title text.
+    It reports the evidence, so a weak title-only guess is never presented as a
+    fact. An empty request is an error, not a successful match against the first
+    profile. Explicit `name` wins and skips target resolution.
+
+    Args:
+        name: Profile key such as `browser-firefox`, `terminal` or `generic-dialog`.
+        hwnd: Exact window handle for recognition. Takes priority.
+        window_title: Substring of a window title.
+        window_class: Win32 window class for recognition.
+    """
+    resp = await _send_daemon_request(
+        "get_app_profile",
+        {
+            "name": name, "hwnd": hwnd, "window_title": window_title,
+            "class_name": window_class,
+        },
+    )
+    if resp.get("status") != "ok":
+        return f"ERROR: {resp.get('message', 'Unknown error')}"
+    d = resp.get("data", {})
+    lines = [str(d.get("message", ""))]
+    if d.get("evidence"):
+        lines.append(f"  evidence: {', '.join(d['evidence'])}")
+    if d.get("target"):
+        target = d["target"]
+        lines.append(
+            f"  target: hwnd={target.get('handle')} pid={target.get('pid')} "
+            f"image={target.get('image_name')!r} class={target.get('class_name')!r} "
+            f"title={target.get('title')!r}"
+        )
+    lines.extend(_format_app_profile(d.get("profile") or {}))
+    return "\n".join(lines)
+
+
 # Unstructured on purpose: tab and bookmark lists can be long. See ContentBlock.
 @mcp.tool(structured_output=False)
 async def get_browser_landmarks(

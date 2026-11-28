@@ -32,6 +32,7 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from websockets.asyncio.server import ServerConnection
 
+import app_profiles
 import audit
 import browser_targets
 import config
@@ -107,6 +108,8 @@ NON_INPUT_ACTIONS: frozenset[str] = frozenset({
     "attach_window",
     "get_attached_window",
     "detach_window",
+    "list_app_profiles",
+    "get_app_profile",
     "browser_landmarks",
     "resolve_clickable",
     # Reading a console buffer touches nothing. Writing to one does mutate the
@@ -1482,6 +1485,10 @@ class AutopilotDaemon:
                 return self._action_get_attached_window()
             elif action == "detach_window":
                 return self._action_detach_window()
+            elif action == "list_app_profiles":
+                return self._action_list_app_profiles()
+            elif action == "get_app_profile":
+                return await self._action_get_app_profile(params)
             elif action == "browser_landmarks":
                 return await self._action_browser_landmarks(params)
             elif action == "resolve_clickable":
@@ -2942,6 +2949,87 @@ class AutopilotDaemon:
                     if had else "Привязанного окна не было."
                 ),
                 "detached": had,
+            },
+        }
+
+    def _action_list_app_profiles(self) -> dict[str, Any]:
+        profiles = app_profiles.list_profiles()
+        return {
+            "status": "ok",
+            "data": {
+                "message": f"Доступно {len(profiles)} декларативных профилей приложений.",
+                "profiles": profiles,
+            },
+        }
+
+    async def _action_get_app_profile(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Resolves an application profile by key or by observed window identity."""
+        name = params.get("name")
+        if name is not None:
+            profile = app_profiles.get_profile(str(name))
+            if profile is None:
+                return {
+                    "status": "error",
+                    "message": (
+                        f"Неизвестный профиль {name!r}. Доступные ключи: "
+                        f"{', '.join(sorted(app_profiles.BY_KEY))}."
+                    ),
+                }
+            return {
+                "status": "ok",
+                "data": {
+                    "message": f"Профиль {profile.key} выбран по имени.",
+                    "source": "name",
+                    "evidence": [],
+                    "profile": profile.to_dict(),
+                },
+            }
+
+        if not any(params.get(key) for key in ("hwnd", "window_title", "class_name")):
+            return {
+                "status": "error",
+                "message": (
+                    "Нет критерия: укажите name профиля или hwnd/window_title/class_name "
+                    "целевого окна. Пустой запрос не должен выглядеть как совпадение."
+                ),
+            }
+
+        handle, how = await self._resolve_target(params)
+        if handle is None:
+            return {"status": "error", "message": how}
+        probe = await asyncio.to_thread(self.uia.probe_target, handle)
+        table = await asyncio.to_thread(host_guard.process_table)
+        image_name = table.get(probe.pid, (0, ""))[1]
+        profile, evidence = app_profiles.match_profile(
+            image_name, probe.class_name, probe.title
+        )
+        if profile is None:
+            return {
+                "status": "error",
+                "message": (
+                    "Подходящий профиль не найден. Наблюдаемые признаки: "
+                    f"image={image_name!r}, class={probe.class_name!r}, "
+                    f"title={probe.title!r}. "
+                    f"Доступные ключи: {', '.join(sorted(app_profiles.BY_KEY))}."
+                ),
+            }
+        return {
+            "status": "ok",
+            "data": {
+                "message": (
+                    f"Профиль {profile.key} выбран по окну handle={handle} ({how})."
+                ),
+                "source": "target",
+                "resolution": how,
+                "evidence": evidence,
+                "target": {
+                    "handle": handle,
+                    "pid": probe.pid,
+                    "image_name": image_name,
+                    "class_name": probe.class_name,
+                    "title": probe.title,
+                },
+                "profile": profile.to_dict(),
             },
         }
 
