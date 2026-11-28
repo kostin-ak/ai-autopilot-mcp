@@ -1,20 +1,25 @@
 """Regression tests for generic autonomy additions.
 
-`find_element` and `execute_input_sequence` are not Paint helpers. They remove two
-agent-wide costs: dumping an accessibility tree to locate one control, and paying
-one screenshot per physical input step. These tests cover the pure validation and
-matching layer; live behaviour is checked separately on a real desktop target.
+The additions are not Paint helpers. They remove agent-wide costs: dumping an
+accessibility tree to locate one control, paying one screenshot per input step,
+and re-specifying a window handle on every call. These tests cover the pure
+validation and matching layer; live behaviour is checked on a real desktop.
 """
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
+import autopilot_daemon as daemon
 from autopilot_daemon import (
+    AutopilotDaemon,
+    descendant_pids,
     node_matches_filters,
     normalize_find_filters,
     validate_input_sequence,
+    validate_launch_request,
 )
 from mcp_server import _format_image_and_text
 
@@ -130,3 +135,62 @@ def test_frame_text_reports_crop_scale():
     assert "Кроп: frame=[380, 25, 580, 85]" in text
     assert "full_scale=[2.0, 2.0]" in text
     assert "нативном разрешении" in text
+
+
+def test_launch_request_resolves_without_a_shell(tmp_path, monkeypatch):
+    exe = tmp_path / "automation_app.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(daemon.shutil, "which", lambda value: str(exe))
+    prepared, error = validate_launch_request(
+        "automation_app", ["--mode", "safe"], 1.5, False, {"notepad.exe"}
+    )
+    assert not error
+    assert prepared == (str(exe), ["--mode", "safe"], 1.5)
+
+
+def test_launch_window_lookup_includes_child_processes():
+    table = {
+        10: (1, "launcher.exe"),
+        11: (10, "app.exe"),
+        12: (11, "renderer.exe"),
+        99: (1, "other.exe"),
+    }
+    assert descendant_pids(10, table) == {10, 11, 12}
+
+
+def test_launch_request_refuses_a_host_executable(tmp_path, monkeypatch):
+    exe = tmp_path / "app.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(daemon.shutil, "which", lambda value: str(exe))
+    prepared, error = validate_launch_request("app", [], 1, False, {"APP.EXE"})
+    assert prepared is None and "запрещён" in error
+    prepared, error = validate_launch_request("app", [], 1, True, {"APP.EXE"})
+    assert prepared is not None and not error
+
+
+@pytest.mark.parametrize(
+    "arguments, wait_s",
+    [(["--flag", 3], 1), (["bad\x00arg"], 1), ([], 31), ([], -1), ([], "soon")],
+)
+def test_launch_request_rejects_bad_arguments_and_waits(arguments, wait_s):
+    prepared, error = validate_launch_request(__file__, arguments, wait_s, False, set())
+    assert prepared is None and error
+
+
+def test_resolve_target_uses_attached_handle_only_without_criteria():
+    d = AutopilotDaemon.__new__(AutopilotDaemon)
+    d._attached_target = {"handle": 42}
+    d.uia = SimpleNamespace(is_window=lambda _h: True)
+    assert asyncio.run(d._resolve_target({})) == (42, "attached")
+
+    d.uia.resolve_handle = lambda hwnd, title, cls: (77, "hwnd", 1)
+    assert asyncio.run(d._resolve_target({"hwnd": 77})) == (77, "hwnd")
+
+
+def test_resolve_target_clears_a_dead_attached_handle():
+    d = AutopilotDaemon.__new__(AutopilotDaemon)
+    d._attached_target = {"handle": 42}
+    d.uia = SimpleNamespace(is_window=lambda _h: False)
+    handle, reason = asyncio.run(d._resolve_target({}))
+    assert handle is None and "закрылось" in reason
+    assert d._attached_target is None

@@ -793,6 +793,7 @@ class TestToolDescriptions:
         "wait_for_event", "execute_batch", "get_cursor_state",
         "hold_key", "wait",
         "find_element", "execute_input_sequence",
+        "launch_app", "attach_window", "get_attached_window", "detach_window",
     }
 
     def test_element_verbs_match_the_daemon_dispatch(self):

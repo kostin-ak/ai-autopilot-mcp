@@ -1309,6 +1309,10 @@ class UIAClient:
         except Exception:
             return False
 
+    def is_window(self, hwnd: int) -> bool:
+        """Public form of the liveness check used by callers outside this module."""
+        return self._is_window(hwnd)
+
     def _foreground_window(self) -> int:
         try:
             import ctypes
