@@ -327,6 +327,7 @@ class TestQuiescentEventSet:
         assert r.waited_events > 0
 
 
+@pytest.mark.live
 class TestWatcherThread:
     def test_a_dedicated_thread_can_register_a_system_wide_hook(self):
         """The one assumption the whole design rests on, checked against the real API.

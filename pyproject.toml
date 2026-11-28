@@ -103,3 +103,7 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-m 'not live'"
+markers = [
+    "live: requires an interactive Windows desktop, real windows or real input devices",
+]

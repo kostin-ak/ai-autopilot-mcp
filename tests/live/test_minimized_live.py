@@ -21,7 +21,10 @@ import pytest
 
 from autopilot.platform.uia_client import UIAClient
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(sys.platform != "win32", reason="Win32 only"),
+]
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32

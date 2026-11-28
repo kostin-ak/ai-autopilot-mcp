@@ -10,7 +10,11 @@ from pathlib import Path
 
 
 def test_src_layout_is_declared_for_packaging():
-    root = Path(__file__).resolve().parents[1]
+    root = next(
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / "pyproject.toml").is_file()
+    )
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     find = config["tool"]["setuptools"]["packages"]["find"]
     assert find["where"] == ["src"]

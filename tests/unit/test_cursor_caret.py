@@ -85,6 +85,7 @@ class TestCursorDescription:
         assert "приложения" in out
 
 
+@pytest.mark.live
 class TestHandleMapLive:
     def test_every_standard_id_resolves_to_a_handle(self):
         """The defect this replaces: a hand-written table mapping the IDC_* resource ids
@@ -120,6 +121,7 @@ class TestHandleMapLive:
         assert shape["shape"] != "unavailable", shape
 
 
+@pytest.mark.live
 class TestReadingsLive:
     def test_cursor_shape_has_the_fields_a_caller_needs(self):
         s = ic.get_cursor_shape()

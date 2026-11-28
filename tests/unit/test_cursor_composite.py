@@ -60,6 +60,7 @@ def saturated_red_count(img, cx, cy, r=18):
     return n
 
 
+@pytest.mark.live
 class TestCapture:
     def test_it_returns_a_real_cursor_image(self):
         shot = cc.capture_cursor()
@@ -180,6 +181,7 @@ class TestUnpremultiply:
 
 
 class TestPaintCursor:
+    @pytest.mark.live
     def test_native_mode_does_not_draw_the_red_arrow(self):
         """The assertion that distinguishes the two paths. Without it, a silent fallthrough
         to the fallback passes every test that merely checks something was drawn."""

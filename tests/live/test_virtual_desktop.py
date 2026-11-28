@@ -16,7 +16,10 @@ import pytest
 
 from autopilot.platform import virtual_desktop as vd
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(sys.platform != "win32", reason="Win32 only"),
+]
 
 
 def foreground():

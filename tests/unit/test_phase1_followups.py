@@ -698,12 +698,18 @@ class TestSuiteIntegrity:
     """
 
     @staticmethod
-    def _test_files():
+    def _root():
+        import os
+
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    @classmethod
+    def _test_files(cls):
         import glob
         import os
 
-        here = os.path.dirname(os.path.abspath(__file__))
-        return sorted(glob.glob(os.path.join(here, "test_*.py")))
+        return sorted(glob.glob(os.path.join(cls._root(), "**", "test_*.py"),
+                                recursive=True))
 
     def _orphans(self, path):
         import ast
@@ -734,9 +740,12 @@ class TestSuiteIntegrity:
         return orphans
 
     def test_no_test_function_is_nested_where_the_collector_cannot_see_it(self):
+        import os
+
         found = []
         for path in self._test_files():
-            found.extend(f"{path.split('test_')[-1]}: {o}" for o in self._orphans(path))
+            found.extend(f"{os.path.relpath(path, self._root())}: {o}"
+                         for o in self._orphans(path))
         assert not found, "uncollectable tests: " + "; ".join(found)
 
     def test_the_guard_itself_detects_a_nested_test(self, tmp_path):
@@ -766,11 +775,13 @@ class TestSuiteIntegrity:
         import os
 
         expected = {
-            os.path.basename(p)
-            for p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                            "test_*.py"))
+            os.path.relpath(p, self._root()).replace("\\", "/")
+            for p in glob.glob(os.path.join(self._root(), "**", "test_*.py"), recursive=True)
         }
-        names = {p.replace("\\", "/").rsplit("/", 1)[-1] for p in self._test_files()}
+        names = {
+            os.path.relpath(p, self._root()).replace("\\", "/")
+            for p in self._test_files()
+        }
         assert names == expected, f"inspected {sorted(names)}, found {sorted(expected)}"
         # Bump this when a test file is added. Deliberate friction: it is the only
         # thing that notices if both globs above break the same way.

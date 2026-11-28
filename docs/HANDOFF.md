@@ -16,7 +16,8 @@
 ## 1. Как сориентироваться
 
 ```powershell
-.venv\Scripts\python.exe -m pytest tests -q --no-header     # весь набор
+.venv\Scripts\python.exe -m pytest -q --no-header           # детерминированный набор
+.venv\Scripts\python.exe -m pytest -m live -q --no-header   # живой набор
 .venv\Scripts\python.exe -m ruff check .                    # линтер
 git log --oneline -20                                       # что делалось
 ```
@@ -46,8 +47,8 @@ MCP (валидация типов, форматирование ответа); 
 | Показатель | Значение на 2026-11-29 |
 |---|---|
 | Ветка | `main`, синхронизирована с `origin/main` |
-| Текущий шаг | фаза 3 завершена: `gateway/tools/*` (7 модулей), `server.py` — фасад на 114 строк |
-| Тестов | 961 passed, 4 skipped |
+| Текущий шаг | фаза 4 завершена: `tests/{unit,integration,live}`, живой набор отделён маркером |
+| Тестов | 904 passed, 1 skipped (детерминированные) + 57 passed, 3 skipped (`-m live`) |
 | Инструментов MCP | 42 |
 | `ruff` | чист |
 | `git remote` | `origin` → `kostin-ak/ai-autopilot-mcp`, `main` запушен |
