@@ -32,6 +32,12 @@ def firefox_snapshot():
 
 def page_snapshot():
     snap = firefox_snapshot()
+    # These live outside both the browser chrome and the page: a system window
+    # button and a Firefox context menu. Neither may be offered as a page control.
+    snap.nodes.extend([
+        node("1.3", "Button", text="Закрыть", clickable=(5, 5)),
+        node("17.0", "MenuItem", text="Обновить", clickable=(7, 7)),
+    ])
     snap.nodes.extend([
         node("40", "Document", text="Example page", clickable=None),
         node("40.1", "Hyperlink", text="Docs", clickable=(100, 100)),
@@ -127,6 +133,8 @@ class TestPageContext:
         paths = [item["path"] for item in data["elements"]]
         assert paths == ["40.1", "40.2", "40.3"]
         assert "28.1.1.0" not in paths
+        assert "1.3" not in paths
+        assert "17.0" not in paths
         assert data["url"] == "example.org/page"
         assert data["page_title"] == "Second"
         assert data["counts"] == {
@@ -158,3 +166,5 @@ class TestPageContext:
         assert "example.org/page" in text
         assert "Загрузка: unknown" in text
         assert "path=28.1.1.0" not in text
+        assert "Закрыть" not in text
+        assert "Обновить" not in text

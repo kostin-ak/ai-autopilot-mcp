@@ -64,9 +64,10 @@ def find_page_context(snapshot, landmarks: dict,
                       limit: int = DEFAULT_PAGE_CONTEXT_LIMIT) -> dict:
     """Describes page content from one bounded UIA snapshot, without a protocol.
 
-    UIA/MSAA exposes no navigation lifecycle, so loading is reported as unknown
-    instead of being guessed from a screenshot or from the presence of a Document
-    node. Paths are snapshot-relative and must be re-read before acting.
+    Only descendants of a page Document count as page controls. UIA/MSAA exposes
+    no navigation lifecycle, so loading is reported as unknown instead of being
+    guessed from a screenshot or from the presence of a Document node. Paths are
+    snapshot-relative and must be re-read before acting.
     """
     limit = max(1, int(limit))
     chrome = _chrome_paths(snapshot, landmarks)
@@ -74,11 +75,22 @@ def find_page_context(snapshot, landmarks: dict,
     def is_chrome(path: str) -> bool:
         return any(_descends(path, root) for root in chrome)
 
-    documents = [
-        _node_summary(node) for node in snapshot.nodes
+    document_nodes = [
+        node for node in snapshot.nodes
         if node.role == "Document" and not is_chrome(node.path)
     ]
-    content = [node for node in snapshot.nodes if not is_chrome(node.path)]
+    documents = [_node_summary(node) for node in document_nodes]
+
+    # Only descendants of a page Document are page controls. Window captions,
+    # system buttons and Firefox context menus also live outside the chrome roots
+    # identified above; treating "not chrome" as "page" would offer them as safe
+    # elements to act on.
+    document_paths = tuple(node.path for node in document_nodes)
+
+    def is_page_content(path: str) -> bool:
+        return any(_descends(path, root) for root in document_paths)
+
+    content = [node for node in snapshot.nodes if is_page_content(node.path)]
     actionable = [
         node for node in content
         if node.role in PAGE_ACTION_ROLES
