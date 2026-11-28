@@ -607,6 +607,16 @@ class InputController:
             if self._confirmation is request:
                 self._confirmation = None
 
+    def has_pending_physical_confirmation(self) -> bool:
+        """Whether a sensitive action is waiting for the physical hotkey.
+
+        The low-level hook needs this to exempt the Ctrl/Alt keydowns that make up
+        Ctrl+Alt+Enter. Without it the first modifier pauses the agent, so the
+        completion of the same gesture can only be reported as an interruption.
+        """
+        with self._confirm_lock:
+            return self._confirmation is not None
+
     def _consume_physical_confirmation(self) -> ConfirmationRequest | None:
         """Takes the pending request, if any, and wakes the waiting daemon."""
         with self._confirm_lock:
@@ -822,11 +832,19 @@ class InputController:
                 self.reset_override()
                 return 1  # Consume hotkey
 
+            # The modifiers of Ctrl+Alt+Enter are part of the approval gesture, not a
+            # human taking the machine back. Exempt them only while a request is armed;
+            # any other physical key still pauses the agent immediately.
+            confirmation_modifier = vk in (
+                config.VK_CONTROL, 0xA2, 0xA3, config.VK_MENU, 0xA4, 0xA5)
+            modifier_is_approval = (confirmation_modifier
+                                    and self.has_pending_physical_confirmation())
             if (
                 not is_injected
                 and not self.is_injecting
                 and is_key_down
                 and self.state == AutopilotState.AI_ACTIVE
+                and not modifier_is_approval
             ):
                 logger.warning(f"Physical key press detected (vk={vk:#x}). Switching to USER_OVERRIDE.")
                 self.set_state(AutopilotState.USER_OVERRIDE)

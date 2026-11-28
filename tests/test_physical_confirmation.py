@@ -178,6 +178,71 @@ class TestConfirmationRequest:
         assert request.event.is_set() is False
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Win32 low-level hook")
+    def test_confirmation_modifiers_do_not_pause_the_agent(self, monkeypatch):
+        """Ctrl/Alt keydowns are part of the approval, not a human interruption."""
+        ctrl = object.__new__(ic.InputController)
+        ctrl._confirm_lock = threading.Lock()
+        ctrl._confirmation = None
+        ctrl._state = AutopilotState.AI_ACTIVE
+        ctrl._state_lock = threading.Lock()
+        ctrl._on_state_change = None
+        ctrl._keyboard_hook = None
+        ctrl.is_injecting = False
+        ctrl._ctrl_down = False
+        ctrl._alt_down = False
+        ctrl._physical_ctrl_down = False
+        ctrl._physical_alt_down = False
+        request = ctrl.request_physical_confirmation("send")
+
+        def fake_cast(*_args):
+            return SimpleNamespace(contents=SimpleNamespace(
+                dwExtraInfo=0, flags=0, vkCode=fake_cast.vk))
+
+        monkeypatch.setattr(ic.ctypes, "cast", fake_cast)
+        monkeypatch.setattr(ic.ctypes.windll.user32, "CallNextHookEx", lambda *_: 0)
+
+        fake_cast.vk = 0xA2  # left Ctrl
+        assert ctrl._low_level_keyboard_proc(0, 0x0100, 0) == 0
+        assert ctrl.state == AutopilotState.AI_ACTIVE
+        assert ctrl._physical_ctrl_down is True
+
+        fake_cast.vk = 0xA4  # left Alt
+        assert ctrl._low_level_keyboard_proc(0, 0x0100, 0) == 0
+        assert ctrl.state == AutopilotState.AI_ACTIVE
+        assert ctrl._physical_alt_down is True
+
+        fake_cast.vk = config.VK_RETURN
+        assert ctrl._low_level_keyboard_proc(0, 0x0100, 0) == 1
+        assert request.event.is_set() is True
+        assert ctrl.state == AutopilotState.AI_ACTIVE
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Win32 low-level hook")
+    def test_other_keys_still_interrupt_while_confirmation_pending(self, monkeypatch):
+        """Exempting approval modifiers must not disable human override."""
+        ctrl = object.__new__(ic.InputController)
+        ctrl._confirm_lock = threading.Lock()
+        ctrl._confirmation = None
+        ctrl._state = AutopilotState.AI_ACTIVE
+        ctrl._state_lock = threading.Lock()
+        ctrl._on_state_change = None
+        ctrl._keyboard_hook = None
+        ctrl.is_injecting = False
+        ctrl._physical_ctrl_down = False
+        ctrl._physical_alt_down = False
+        request = ctrl.request_physical_confirmation("send")
+
+        def fake_cast(*_args):
+            return SimpleNamespace(contents=SimpleNamespace(
+                dwExtraInfo=0, flags=0, vkCode=0x41))
+
+        monkeypatch.setattr(ic.ctypes, "cast", fake_cast)
+        monkeypatch.setattr(ic.ctypes.windll.user32, "CallNextHookEx", lambda *_: 0)
+
+        assert ctrl._low_level_keyboard_proc(0, 0x0100, 0) == 0
+        assert ctrl.state == AutopilotState.USER_OVERRIDE
+        assert request.event.is_set() is False
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Win32 low-level hook")
     def test_hook_consumes_the_combo_without_triggering_user_override(self, monkeypatch):
         ctrl = object.__new__(ic.InputController)
         ctrl._confirm_lock = threading.Lock()
