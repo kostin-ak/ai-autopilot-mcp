@@ -223,6 +223,17 @@ BATCH_STOP_MODES: frozenset[str] = frozenset({"failure", "high_risk", "both"})
 
 MAX_BATCH_STEPS = 64
 
+# A stale snapshot path fails before a UIA pattern is called, so retrying the same
+# semantic search is safe. It is still bounded: an unbounded retry loop around a
+# changing tree would either act on the wrong control or spin forever.
+STALE_PATH_MARKER = "Путь не разрешается: дерево изменилось."
+DEFAULT_FIND_ACT_RETRIES = 2
+MAX_FIND_ACT_RETRIES = 3
+FIND_ACT_COMPARE_FIELDS = (
+    "path", "role", "text", "automation_id", "class_name", "patterns",
+    "enabled", "offscreen", "abs_point",
+)
+
 # Class A macro steps. This is deliberately not called a "batch": without BlockInput
 # there is no OS-level transaction, only one daemon input lock held for the whole
 # sequence. The response states that distinction explicitly.
@@ -358,6 +369,38 @@ def node_matches_filters(node: Any, filters: dict[str, Any]) -> bool:
         and matches(getattr(node, "automation_id", ""), filters.get("automation_id"))
         and matches(getattr(node, "class_name", ""), filters.get("element_class"))
     )
+
+
+def is_stale_path_response(resp: dict[str, Any]) -> bool:
+    """True only when the Class B call failed because its path no longer resolved.
+
+    A generic failure must not be retried: `set_value` can be accepted and still
+    fail verification, and repeating that would write twice. The stale-path
+    message is emitted before the pattern call, so it is the one failure where a
+    fresh search is safe.
+    """
+    if resp.get("status") != "ok":
+        return False
+    data = resp.get("data") or {}
+    return (
+        data.get("ok") is False
+        and STALE_PATH_MARKER in str(data.get("message") or "")
+    )
+
+
+def summarize_found_match(match: dict[str, Any]) -> dict[str, Any]:
+    """The part of a search hit that is worth comparing across snapshots."""
+    return {field: match.get(field) for field in FIND_ACT_COMPARE_FIELDS}
+
+
+def describe_find_change(before: dict[str, Any], after: dict[str, Any]) -> list[dict]:
+    """Reports which observed fields moved, instead of only saying 'changed'."""
+    changes = []
+    for field in FIND_ACT_COMPARE_FIELDS:
+        old, new = before.get(field), after.get(field)
+        if old != new:
+            changes.append({"field": field, "before": old, "after": new})
+    return changes
 
 
 def validate_input_sequence(
@@ -1477,6 +1520,8 @@ class AutopilotDaemon:
                 return await self._action_get_snapshot(params)
             elif action == "find_element":
                 return await self._action_find_element(params)
+            elif action == "find_and_act":
+                return await self._action_find_and_act(params)
             elif action == "launch_app":
                 return await self._action_launch_app(params)
             elif action == "attach_window":
@@ -2730,16 +2775,61 @@ class AutopilotDaemon:
         if handle is None:
             return {"status": "error", "message": how}
 
-        budget_ms = params.get("time_budget_ms")
-        max_nodes = int(params.get("max_nodes") or DEFAULT_MAX_NODES)
-        max_depth = int(params.get("max_depth") or DEFAULT_MAX_DEPTH)
-        if not 1 <= max_nodes <= 2000:
-            return {"status": "error", "message": "max_nodes должен быть в диапазоне 1..2000."}
-        if not 1 <= max_depth <= 40:
-            return {"status": "error", "message": "max_depth должен быть в диапазоне 1..40."}
-        budget_s = float(budget_ms) / 1000.0 if budget_ms else DEFAULT_TIME_BUDGET_S
-        if not 0.01 <= budget_s <= 10.0:
-            return {"status": "error", "message": "time_budget_ms должен быть в диапазоне 10..10000."}
+        snap, matches, error, matched_total, hint, bbox, mon = await self._search_nodes(
+            handle, filters, params
+        )
+        if error is not None:
+            return error
+        assert snap is not None and bbox is not None and mon is not None
+
+        return {
+            "status": "ok",
+            "data": {
+                "handle": handle,
+                "resolution": how,
+                "monitor": {
+                    "index": mon.index, "name": mon.name,
+                    "bounds": [bbox["left"], bbox["top"], bbox["width"], bbox["height"]],
+                },
+                "filters": {key: value for key, value in filters.items()},
+                "matched_total": matched_total,
+                "returned": len(matches),
+                "truncated": snap.truncated,
+                "truncated_reason": snap.truncated_reason,
+                "next_token": snap.next_token,
+                "elapsed_ms": round(snap.elapsed_ms, 1),
+                "queries": snap.queries,
+                "failed_queries": snap.failed_queries,
+                "minimized": snap.minimized,
+                "monitor_hint": hint,
+                "warnings": snap.warnings,
+                "matches": matches,
+            },
+        }
+
+    async def _search_nodes(
+        self, handle: int, filters: dict[str, Any], params: dict[str, Any]
+    ) -> tuple[Any, list[dict[str, Any]], dict[str, Any] | None, int,
+               str | None, Any, Any]:
+        """One bounded walk shared by `find_element` and `find_and_act`.
+
+        Two callers with slightly different search loops would eventually disagree
+        on what "one match" means, which is the exact ambiguity a recovery tool
+        must not have.
+        """
+        try:
+            budget_ms = params.get("time_budget_ms")
+            max_nodes = int(params.get("max_nodes") or DEFAULT_MAX_NODES)
+            max_depth = int(params.get("max_depth") or DEFAULT_MAX_DEPTH)
+            if not 1 <= max_nodes <= 2000:
+                raise ValueError("max_nodes должен быть в диапазоне 1..2000.")
+            if not 1 <= max_depth <= 40:
+                raise ValueError("max_depth должен быть в диапазоне 1..40.")
+            budget_s = float(budget_ms) / 1000.0 if budget_ms else DEFAULT_TIME_BUDGET_S
+            if not 0.01 <= budget_s <= 10.0:
+                raise ValueError("time_budget_ms должен быть в диапазоне 10..10000.")
+        except (TypeError, ValueError) as exc:
+            return None, [], {"status": "error", "message": str(exc)}, 0, None, None, None
 
         snap = await asyncio.to_thread(
             lambda: self.uia.snapshot(
@@ -2781,31 +2871,175 @@ class AutopilotDaemon:
                 "abs_point": list(node.clickable) if node.clickable else None,
                 "frame_point": fp,
             })
+        return snap, matches, None, matched_total, hint, bbox, mon
 
-        return {
-            "status": "ok",
-            "data": {
-                "handle": handle,
+    async def _action_find_and_act(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Finds one semantic match, acts on it, then re-finds it and reports the delta.
+
+        A long task normally dies on the first re-rendered tree: the saved `path`
+        no longer resolves, and the agent has to dump the tree, spot the control
+        again and rebuild the call by hand. This verb keeps the same bounded search
+        loop around a Class B action and retries only the one failure known to
+        happen *before* the pattern call: an unresolved path.
+
+        Retrying any other failure would be unsafe. `set_value` can be accepted
+        without changing the value, and an ambiguous match must never be resolved
+        by guessing which control the agent meant.
+        """
+        try:
+            filters = normalize_find_filters(params)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+
+        kind = params.get("action")
+        entry = ELEMENT_ACTIONS.get(kind)
+        if entry is None:
+            return {
+                "status": "error",
+                "message": f"Неизвестное действие {kind!r}. Допустимо: "
+                           f"{', '.join(sorted(ELEMENT_ACTIONS))}.",
+            }
+        _handler, required = entry
+        missing = [name for name in required if params.get(name) is None]
+        if missing:
+            return {
+                "status": "error",
+                "message": f"Для действия {kind!r} требуются параметры: "
+                           f"{', '.join(missing)}.",
+            }
+
+        raw_retries = params.get("max_retries")
+        if raw_retries is None:
+            retries = DEFAULT_FIND_ACT_RETRIES
+        else:
+            try:
+                retries = int(raw_retries)
+            except (TypeError, ValueError):
+                return {"status": "error", "message": "max_retries должен быть целым."}
+            if not 0 <= retries <= MAX_FIND_ACT_RETRIES:
+                return {
+                    "status": "error",
+                    "message": (
+                        f"max_retries={retries} вне диапазона "
+                        f"0..{MAX_FIND_ACT_RETRIES}."
+                    ),
+                }
+
+        attempts: list[dict[str, Any]] = []
+        final_resp: dict[str, Any] | None = None
+        before: dict[str, Any] | None = None
+        matched_total_before = 0
+        for attempt in range(retries + 1):
+            handle, how = await self._resolve_target(params)
+            if handle is None:
+                return {"status": "error", "message": how}
+
+            snap, matches, error, matched_total, hint, _bbox, _mon = (
+                await self._search_nodes(handle, filters, params)
+            )
+            if error is not None:
+                return error
+            assert snap is not None
+            if matched_total == 0:
+                tail = ""
+                if snap.truncated and snap.next_token:
+                    tail = (f" Дерево усечено; token={snap.next_token} "
+                            "для продолжения поиска.")
+                return {
+                    "status": "error",
+                    "message": (
+                        "По критерию поиска совпадений нет; действие не выполнялось. "
+                        f"Проверьте name/role/id и enabled_only.{tail}"
+                    ),
+                }
+            if matched_total > 1:
+                paths = [match["path"] for match in matches]
+                return {
+                    "status": "error",
+                    "message": (
+                        f"Критерий не однозначен: {matched_total} совпадений, "
+                        f"paths={paths}. Уточните поиск; действовать по первому "
+                        "совпадению нельзя."
+                    ),
+                }
+
+            before = summarize_found_match(matches[0])
+            matched_total_before = matched_total
+            action_params = dict(params)
+            action_params["path"] = before["path"]
+            final_resp = await self._action_element_action(action_params)
+            data = final_resp.get("data") or {}
+            stale = is_stale_path_response(final_resp)
+            attempts.append({
+                "attempt": attempt + 1,
+                "path": before["path"],
                 "resolution": how,
-                "monitor": {
-                    "index": mon.index, "name": mon.name,
-                    "bounds": [bbox["left"], bbox["top"], bbox["width"], bbox["height"]],
-                },
-                "filters": {key: value for key, value in filters.items()},
-                "matched_total": matched_total,
-                "returned": len(matches),
-                "truncated": snap.truncated,
-                "truncated_reason": snap.truncated_reason,
-                "next_token": snap.next_token,
-                "elapsed_ms": round(snap.elapsed_ms, 1),
-                "queries": snap.queries,
-                "failed_queries": snap.failed_queries,
-                "minimized": snap.minimized,
+                "ok": data.get("ok"),
+                "verified": data.get("verified"),
+                "stale_path": stale,
+                "message": data.get("message") or final_resp.get("message", ""),
                 "monitor_hint": hint,
-                "warnings": snap.warnings,
-                "matches": matches,
+            })
+            if not stale:
+                break
+
+        assert final_resp is not None and before is not None
+        after = await self._re_find_after_action(params, filters)
+        changes = (
+            describe_find_change(before, after["match"])
+            if after.get("status") == "unique" else []
+        )
+        final_resp.setdefault("data", {})["recovery"] = {
+            "criteria": {
+                key: value for key, value in filters.items()
+                if key != "max_results"
             },
+            "max_retries": retries,
+            "attempts": attempts,
+            "before": before,
+            "matched_total_before": matched_total_before,
+            "after": after,
+            "changes": changes,
+            "changed": bool(changes),
+            "note": (
+                "Повторный поиск показывает, что стало с самим ориентиром. "
+                "Он не подтверждает эффект действия: для этого нужно наблюдение "
+                "за целевым состоянием приложения."
+            ),
         }
+        return final_resp
+
+    async def _re_find_after_action(
+        self, params: dict[str, Any], filters: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Repeats the same bounded search after an action, without acting again."""
+        handle, how = await self._resolve_target(params)
+        if handle is None:
+            return {"status": "unavailable", "message": how}
+        snap, matches, error, matched_total, hint, _bbox, _mon = (
+            await self._search_nodes(handle, filters, params)
+        )
+        if error is not None:
+            return {"status": "unavailable", "message": error.get("message", "")}
+        assert snap is not None
+        common: dict[str, Any] = {
+            "resolution": how,
+            "matched_total": matched_total,
+            "returned": len(matches),
+            "truncated": snap.truncated,
+            "truncated_reason": snap.truncated_reason,
+            "next_token": snap.next_token,
+            "monitor_hint": hint,
+        }
+        if matched_total == 0:
+            return {"status": "no_match", **common}
+        if matched_total > 1:
+            return {
+                "status": "ambiguous",
+                "paths": [match["path"] for match in matches],
+                **common,
+            }
+        return {"status": "unique", "match": summarize_found_match(matches[0]), **common}
 
     async def _action_launch_app(self, params: dict[str, Any]) -> dict[str, Any]:
         """Starts a local executable without a shell and reports the window it created.

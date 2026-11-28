@@ -792,7 +792,7 @@ class TestToolDescriptions:
         "find_text_on_screen", "read_screen_text", "wait_for_text",
         "wait_for_event", "execute_batch", "get_cursor_state",
         "hold_key", "wait",
-        "find_element", "execute_input_sequence",
+        "find_element", "find_and_act", "execute_input_sequence",
         "launch_app", "attach_window", "get_attached_window", "detach_window",
         "list_app_profiles", "get_app_profile",
     }
@@ -884,6 +884,10 @@ class TestToolDescriptions:
         import autopilot_daemon as daemon
 
         assert "browser_landmarks" in daemon.NON_INPUT_ACTIONS
+        assert "find_and_act" not in daemon.NON_INPUT_ACTIONS, (
+            "search plus a Class B action mutates application state and must stay "
+            "blocked while a human has taken over"
+        )
         for action in ("element_action", "window_action", "write_terminal"):
             assert action not in daemon.NON_INPUT_ACTIONS, (
                 f"{action} changes application state and must not run during "

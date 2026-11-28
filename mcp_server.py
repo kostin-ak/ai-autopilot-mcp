@@ -1452,6 +1452,151 @@ def _format_class_b_result(resp: dict[str, Any], target: str) -> str:
     return "\n".join(lines)
 
 
+def _format_find_recovery(recovery: dict[str, Any]) -> list[str]:
+    """Renders the search/re-find report without claiming it proves the action."""
+    lines = ["Поиск с восстановлением:"]
+    criteria = recovery.get("criteria") or {}
+    shown = ", ".join(
+        f"{key}={criteria[key]!r}" for key in ("name", "role", "automation_id",
+                                              "element_class", "exact", "enabled_only")
+        if key in criteria
+    )
+    lines.append(f"  критерий: {shown}")
+    lines.append(
+        f"  попыток: {len(recovery.get('attempts') or [])} "
+        f"(лимит повторов {recovery.get('max_retries')})"
+    )
+    for attempt in recovery.get("attempts") or []:
+        stale = "устаревший path" if attempt.get("stale_path") else "path принят"
+        lines.append(
+            f"    {attempt.get('attempt')}: {stale}, path={attempt.get('path')}, "
+            f"ok={attempt.get('ok')}, verified={attempt.get('verified')}"
+        )
+        if attempt.get("monitor_hint"):
+            lines.append(f"      {attempt['monitor_hint']}")
+
+    before = recovery.get("before") or {}
+    lines.append(
+        f"  до: path={before.get('path')} [{before.get('role')}] "
+        f"{before.get('text')!r}, совпадений={recovery.get('matched_total_before', '?')}"
+    )
+    after = recovery.get("after") or {}
+    status = after.get("status")
+    if status == "unique":
+        match = after.get("match") or {}
+        lines.append(
+            f"  после: path={match.get('path')} [{match.get('role')}] "
+            f"{match.get('text')!r}, совпадений={after.get('matched_total')}"
+        )
+    elif status == "no_match":
+        lines.append(
+            f"  после: совпадений нет (было {after.get('matched_total')}); "
+            "ориентир исчез или изменился."
+        )
+    elif status == "ambiguous":
+        lines.append(
+            f"  после: {after.get('matched_total')} совпадений, "
+            f"paths={after.get('paths')}; выбор неоднозначен."
+        )
+    elif status == "unavailable":
+        lines.append(f"  после: повторный поиск недоступен: {after.get('message')}")
+
+    changes = recovery.get("changes") or []
+    if changes:
+        lines.append("  изменения ориентира:")
+        for change in changes:
+            lines.append(
+                f"    {change.get('field')}: {change.get('before')!r} -> "
+                f"{change.get('after')!r}"
+            )
+    else:
+        lines.append("  изменения ориентира: не обнаружены")
+    lines.append(f"  {recovery.get('note', '')}")
+    return lines
+
+
+@mcp.tool(structured_output=False)
+async def find_and_act(
+    action: ELEMENT_ACTIONS,
+    name: str | None = None,
+    role: str | None = None,
+    automation_id: str | None = None,
+    element_class: str | None = None,
+    exact: bool = False,
+    enabled_only: bool = True,
+    max_results: int = 10,
+    hwnd: int | None = None,
+    window_title: str | None = None,
+    window_class: str | None = None,
+    text: str | None = None,
+    value: float | None = None,
+    time_budget_ms: int | None = None,
+    max_nodes: int | None = None,
+    max_depth: int | None = None,
+    max_retries: int = 2,
+    dry_run: bool = False,
+    allow_host_input: bool = False,
+) -> str:
+    """Finds one semantic match, acts on it, then re-finds it and reports the delta.
+
+    This is the recovery interface for a refreshed UIA tree. The criteria must
+    identify exactly one element; if several match, nothing is done and the
+    candidate paths are returned. `max_retries` (0..3) only re-runs the search for
+    a stale path, because that failure happens before the UIA pattern is called.
+    A failed verification is never retried blindly: it may have changed state.
+
+    After the action the same search runs again and reports which observed fields
+    moved, so the next call can use a fresh path. The re-find describes the
+    landmark only; it does not prove the action's effect. Confirm the target
+    state separately when the action is `invoke`.
+
+    Args:
+        action: One of the Class B element verbs accepted by `act_on_element`.
+        name: Accessibility name substring, or exact value with `exact=True`.
+        role: UIA control type, e.g. `Button`, `Edit`, `ListItem`.
+        automation_id: UIA AutomationId, useful for browser chrome.
+        element_class: Win32/UIA class name of the element.
+        exact: Compare all supplied filters exactly instead of by substring.
+        enabled_only: Skip disabled elements (default True).
+        max_results: Search-result cap, 1..50. A unique match is still required.
+        hwnd: Window to search. Takes priority over title search.
+        window_title: Substring of the window title.
+        window_class: Win32 window class, narrows a title search.
+        text: Value to write for `set_value`.
+        value: Number to set for `set_range_value`.
+        time_budget_ms: Bounded walk budget, 10..10000 ms.
+        max_nodes: Maximum nodes inspected, 1..2000.
+        max_depth: Maximum tree depth, 1..40.
+        max_retries: Extra searches after a stale path, 0..3 (default 2).
+        dry_run: Resolve, classify and re-find; change nothing.
+        allow_host_input: Permit input into the host's own process tree. Refused by
+            default, because typing there becomes a message the agent reads back.
+    """
+    resp = await _send_daemon_request("find_and_act", {
+        "action": action, "name": name, "role": role,
+        "automation_id": automation_id, "element_class": element_class,
+        "exact": exact, "enabled_only": enabled_only, "max_results": max_results,
+        "hwnd": hwnd, "window_title": window_title, "class_name": window_class,
+        "text": text, "value": value, "time_budget_ms": time_budget_ms,
+        "max_nodes": max_nodes, "max_depth": max_depth,
+        "max_retries": max_retries, "dry_run": dry_run,
+        "allow_host_input": allow_host_input,
+    })
+    if resp.get("status") == "refused":
+        return _format_refusal(resp)
+    if resp.get("status") != "ok":
+        return f"Действие не выполнено: {resp.get('message', 'Неизвестная ошибка')}"
+
+    recovery = resp.get("data", {}).get("recovery")
+    lines = [
+        _format_dry_run(resp) if resp.get("dry_run")
+        else _format_class_b_result(resp, target="найденном узле")
+    ]
+    if recovery:
+        lines.extend(_format_find_recovery(recovery))
+    return "\n".join(lines)
+
+
 # Unstructured on purpose: a console slice can be thousands of characters.
 @mcp.tool(structured_output=False)
 async def read_terminal(
