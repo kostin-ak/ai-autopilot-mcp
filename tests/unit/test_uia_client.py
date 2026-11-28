@@ -892,11 +892,28 @@ def test_expensive_target_is_flagged_by_measured_cost():
     """Cost per node varied by a factor of 100 between live targets, so the
     classification has to come from a measurement, not a constant."""
     kids = [SlowElement(f"c{i}") for i in range(6)]
-    root = FakeElement("root", children=kids, bounds=(0, 0, 800, 600))
+    # Small window: this test is about cost, not about a large empty surface.
+    root = FakeElement("root", children=kids, bounds=(0, 0, 200, 150))
     probe = FakeClient(root).probe_target(1)
     assert probe.us_per_node is not None
     assert probe.us_per_node > 2000
     assert probe.classification == "expensive"
+    assert any("дорогая" in n for n in probe.notes)
+
+
+def test_pathological_cost_does_not_hide_an_opaque_shape():
+    """A slow provider is not an opaque target.
+
+    The same chrome-only window was opaque on a developer machine and "expensive"
+    on a loaded CI runner, because the cost check ran before the shape checks.
+    Machine speed must not change the classification of a tree.
+    """
+    kids = [SlowElement("") for _ in range(7)]
+    root = FakeElement("root", children=kids, bounds=(0, 0, 2560, 1440))
+    probe = FakeClient(root).probe_target(1)
+    assert probe.us_per_node is not None
+    assert probe.us_per_node > 2000
+    assert probe.classification == "opaque", probe.classification
     assert any("дорогая" in n for n in probe.notes)
 
 

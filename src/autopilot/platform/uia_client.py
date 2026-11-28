@@ -652,9 +652,6 @@ class UIAClient:
         reports seven nodes of pure chrome. What separates them is how much usable
         content was found relative to how much window there is.
         """
-        if us_per_node is not None and us_per_node > 2000:
-            return "expensive"
-
         # Terminals: tiny tree with one large TextPattern buffer. Detected by the
         # window class, which is stable, rather than by tree shape.
         try:
@@ -678,6 +675,12 @@ class UIAClient:
                 f"Обход нашёл {tree_sample} узлов — дерево практически недоступно."
             )
             return "opaque"
+        # Cost is a property of the provider, not of the target's shape. Asking it
+        # first made a large chrome-only window flip to "expensive" on a slow CI
+        # runner: the same tree was opaque locally and expensive in CI. Shape wins;
+        # the measured cost is still reported in us_per_node and in the notes.
+        if us_per_node is not None and us_per_node > 2000:
+            return "expensive"
         if child_count < 20:
             notes.append(
                 f"Первый уровень узкий ({child_count}), но обход нашёл {tree_sample} "
