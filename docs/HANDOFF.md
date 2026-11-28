@@ -46,7 +46,7 @@ MCP (валидация типов, форматирование ответа); 
 | Показатель | Значение на 2026-11-29 |
 |---|---|
 | Ветка | `main`, синхронизирована с `origin/main` |
-| Текущий шаг | фаза 2: вынесены response/confirmation, apps, browser, memory, windows, terminal, input, observe |
+| Текущий шаг | фаза 2: вынесены response/confirmation, apps, browser, memory, windows, terminal, input, observe, elements |
 | Тестов | 961 passed, 4 skipped |
 | Инструментов MCP | 42 |
 | `ruff` | чист |
