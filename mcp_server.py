@@ -187,6 +187,13 @@ def _format_image_and_text(resp: dict[str, Any], default_text: str = "") -> list
         summary_lines.append(f"Результат: {msg}")
     if w and h:
         summary_lines.append(f"Разрешение кадра: {w}x{h} px")
+    crop = data.get("crop")
+    if crop:
+        summary_lines.append(
+            f"Кроп: frame={crop.get('frame')}, full_scale={crop.get('full_scale')}"
+        )
+        if crop.get("note"):
+            summary_lines.append(str(crop["note"]))
     if cursor:
         summary_lines.append(f"Позиция курсора на кадре: ({cursor[0]}, {cursor[1]})")
     elif cursor_desktop:
@@ -808,6 +815,105 @@ async def get_snapshot(
             "повторите с monitor_index их монитора."
         )
     return "\n".join([*header, "", tree, *footer])
+
+
+@mcp.tool(structured_output=False)
+async def find_element(
+    name: str | None = None,
+    role: str | None = None,
+    automation_id: str | None = None,
+    element_class: str | None = None,
+    exact: bool = False,
+    enabled_only: bool = True,
+    max_results: int = 10,
+    hwnd: int | None = None,
+    window_title: str | None = None,
+    window_class: str | None = None,
+    time_budget_ms: int | None = None,
+    max_nodes: int | None = None,
+    max_depth: int | None = None,
+) -> str:
+    """Finds controls by semantic criteria and returns ready-to-use paths.
+
+    This is a search over one bounded UIA snapshot, not a new automation backend.
+    It exists so the agent does not have to dump 150 nodes and visually spot the
+    right one: ask for `name="Save", role="Button"` and get the path plus a frame
+    coordinate suitable for `act_on_element` or `mouse_action`.
+
+    `name` matches the accessibility name only, never a class name used as a display
+    hint. Matching is case-insensitive substring by default; `exact=True` switches
+    all filters to exact comparison. At least one filter is required -- an empty
+    search has no answer and must not be reported as a successful empty result.
+
+    Args:
+        name: Accessibility name substring (or exact value with `exact=True`).
+        role: UIA control type, e.g. `Button`, `Edit`, `ListItem`.
+        automation_id: UIA AutomationId, useful for Firefox chrome.
+        element_class: Win32/UIA class name of the element.
+        exact: Compare all supplied filters exactly instead of by substring.
+        enabled_only: Skip disabled elements (default True).
+        max_results: Maximum matches to return, 1..50 (default 10).
+        hwnd: Window to search. Takes priority over title search.
+        window_title: Substring of the window title.
+        window_class: Win32 window class, narrows a title search.
+        time_budget_ms: Bounded walk budget, 10..10000 ms.
+        max_nodes: Maximum nodes inspected, 1..2000.
+        max_depth: Maximum tree depth, 1..40.
+    """
+    resp = await _send_daemon_request(
+        "find_element",
+        {
+            "name": name, "role": role, "automation_id": automation_id,
+            "element_class": element_class, "exact": exact,
+            "enabled_only": enabled_only, "max_results": max_results,
+            "hwnd": hwnd, "window_title": window_title,
+            "class_name": window_class, "time_budget_ms": time_budget_ms,
+            "max_nodes": max_nodes, "max_depth": max_depth,
+        },
+    )
+    if resp.get("status") != "ok":
+        return f"ОШИБКА: {resp.get('message', 'Неизвестная ошибка')}"
+
+    d = resp.get("data", {})
+    filters = d.get("filters") or {}
+    criteria = ", ".join(
+        f"{key}={filters[key]!r}"
+        for key in ("name", "role", "automation_id", "element_class")
+        if key in filters
+    )
+    lines = [
+        f"Найдено {d.get('returned')} из {d.get('matched_total')} совпадений "
+        f"({criteria}) в окне handle={d.get('handle')} ({d.get('resolution')}).",
+        f"Обход: {d.get('queries')} запросов, {d.get('elapsed_ms')} мс, "
+        f"усечение={d.get('truncated_reason') or 'нет'}.",
+    ]
+    if d.get("monitor_hint"):
+        lines.append(f"НЕВЕРНЫЙ МОНИТОР: {d['monitor_hint']}")
+    if d.get("minimized"):
+        lines.append("Окно свёрнуто: координаты недействительны, дерево читается.")
+    if d.get("truncated") and d.get("next_token"):
+        lines.append(f"Дерево усечено; token={d['next_token']} для продолжения.")
+    for warning in (d.get("warnings") or [])[:3]:
+        lines.append(f"Внимание: {warning}")
+
+    matches = d.get("matches") or []
+    if not matches:
+        lines.append("Совпадений нет. Проверьте роль/регистр или снимите enabled_only.")
+    for index, match in enumerate(matches, 1):
+        point = match.get("frame_point")
+        where = f" @{point[0]},{point[1]}" if point else " (вне кадра)"
+        line = (f"{index}. path={match.get('path')} [{match.get('role')}] "
+                f"{match.get('text')!r}{where}")
+        if match.get("automation_id"):
+            line += f" id={match['automation_id']!r}"
+        if match.get("patterns"):
+            line += " {" + ", ".join(match["patterns"][:6]) + "}"
+        if not match.get("enabled"):
+            line += " [disabled]"
+        if match.get("offscreen"):
+            line += " [вне экрана]"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 # Unstructured on purpose: tab and bookmark lists can be long. See ContentBlock.
@@ -1787,6 +1893,83 @@ async def execute_batch(
 
     if d.get("stop_reason"):
         lines.append(f"  причина остановки: {d.get('stop_reason')}")
+    blocks.append(_text("\n".join(lines)))
+    return blocks
+
+
+@mcp.tool()
+async def execute_input_sequence(
+    steps: list[dict],
+    monitor_index: int | None = None,
+    observe_at_end: bool = True,
+    image_width: int | None = None,
+    crop: list[int] | None = None,
+) -> list[ContentBlock]:
+    """Runs physical mouse/keyboard steps under one daemon input lock.
+
+    This is a macro, not an atomic batch. BlockInput is unavailable to a non-elevated
+    process (measured in S9), so the OS can still interleave other input. What is
+    guaranteed: one input-lock acquisition for the whole sequence, no screenshot per
+    step, and an immediate stop when the human physically takes over. Every step
+    still passes through the same host-process guard as its single-action verb.
+
+    Step kinds:
+      - `mouse`: `action` (`click`, `drag`, `move`, ...), `x`, `y`, optional `end_x`,
+        `end_y`, `modifiers`, `button`, `instant`.
+      - `keyboard` (or `key`): `text` and/or `hotkey`, optional `text_mode`.
+      - `scroll`: `direction`, `amount`, optional `x`, `y`.
+
+    `dry_run` and per-step `capture` are rejected: a macro must not report success
+    for steps the caller believed were dry runs, and capture is owned by the macro.
+    Steps with a different `monitor_index` from the sequence are rejected rather
+    than silently mixed into another coordinate space.
+
+    Args:
+        steps: Ordered step objects, up to 64.
+        monitor_index: Monitor for all frame-space coordinates and the final frame.
+        observe_at_end: Capture one frame after the sequence (default True).
+        image_width: Frame width for coordinates and the final capture.
+        crop: Final observation crop `[x0, y0, x1, y1]` in frame coordinates.
+    """
+    resp = await _send_daemon_request(
+        "execute_input_sequence",
+        {
+            "steps": steps, "monitor_index": monitor_index,
+            "observe_at_end": observe_at_end,
+            "image_width": image_width, "crop": crop,
+        },
+    )
+    if resp.get("status") != "ok":
+        return [_text(f"ОШИБКА: {resp.get('message', 'Неизвестная ошибка')}")]
+
+    d = resp.get("data", {})
+    blocks: list[ContentBlock] = []
+    shot = d.get("screenshot")
+    if shot:
+        blocks.append(ImageContent(type="image", data=shot, mime_type="image/webp"))
+
+    lines = [
+        str(d.get("message", "")),
+        f"  атомарность: {d.get('atomic')}, захват очереди ввода: {d.get('lock_scope')}",
+        f"  исполнено {d.get('executed')} из {d.get('steps_total')}, "
+        f"отправлено {d.get('succeeded')}, состояние={d.get('state')}",
+    ]
+    for result in d.get("results") or []:
+        mark = "+" if result.get("status") == "ok" else "x"
+        line = (f"  {result.get('index')}. [{mark}] {result.get('action')} "
+                f"-> {result.get('status')}")
+        if result.get("risk_level"):
+            line += f" риск={result['risk_level']}"
+        if result.get("cursor_abs"):
+            c = result["cursor_abs"]
+            line += f" курсор=({c[0]}, {c[1]})"
+        lines.append(line)
+        if result.get("message") and result.get("status") != "ok":
+            lines.append(f"      {result['message']}")
+    if d.get("stopped_at") is not None:
+        lines.append(f"  останов на шаге {d['stopped_at']}: {d.get('stop_reason')}")
+    if d.get("observation"):
+        lines.append(f"  кадр: {d['observation']}")
     blocks.append(_text("\n".join(lines)))
     return blocks
 

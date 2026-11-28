@@ -792,6 +792,7 @@ class TestToolDescriptions:
         "find_text_on_screen", "read_screen_text", "wait_for_text",
         "wait_for_event", "execute_batch", "get_cursor_state",
         "hold_key", "wait",
+        "find_element", "execute_input_sequence",
     }
 
     def test_element_verbs_match_the_daemon_dispatch(self):

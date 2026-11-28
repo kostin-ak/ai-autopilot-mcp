@@ -73,6 +73,7 @@ py-modules = [
     "host_guard",
     "input_controller",
     "mcp_server",
+    "opencode_mcp_entry",
     "ocr_engine",
     "overlay_ui",
     "risk",

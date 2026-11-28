@@ -91,6 +91,10 @@ NON_INPUT_ACTIONS: frozenset[str] = frozenset({
     "get_ui_elements",
     "probe_target",
     "get_snapshot",
+    # Semantic search over an existing bounded UIA snapshot. It never moves the
+    # pointer, sends input, or restores a window, so it stays available during a
+    # human pause -- exactly when finding the right control is most useful.
+    "find_element",
     "browser_landmarks",
     "resolve_clickable",
     # Reading a console buffer touches nothing. Writing to one does mutate the
@@ -203,6 +207,130 @@ BATCH_STEP_KINDS: frozenset[str] = frozenset({"element", "window"})
 BATCH_STOP_MODES: frozenset[str] = frozenset({"failure", "high_risk", "both"})
 
 MAX_BATCH_STEPS = 64
+
+# Class A macro steps. This is deliberately not called a "batch": without BlockInput
+# there is no OS-level transaction, only one daemon input lock held for the whole
+# sequence. The response states that distinction explicitly.
+INPUT_SEQUENCE_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "mouse": ("mouse_action", ("action", "x", "y")),
+    "keyboard": ("keyboard_action", ("text", "hotkey")),
+    "key": ("keyboard_action", ("text", "hotkey")),
+    "scroll": ("scroll_screen", ()),
+}
+MAX_INPUT_SEQUENCE_STEPS = 64
+
+
+def normalize_find_filters(params: dict[str, Any]) -> dict[str, Any]:
+    """Validates semantic-search filters without touching UIA.
+
+    An empty filter set is an error rather than a full tree dump: "find" with no
+    criterion has no answer, and returning the first N nodes would look like a
+    match while actually being an arbitrary slice.
+    """
+    filters: dict[str, Any] = {}
+    for key in ("name", "role", "automation_id", "element_class"):
+        value = params.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{key} должен быть строкой")
+        value = value.strip()
+        if value:
+            filters[key] = value
+    if not filters:
+        raise ValueError(
+            "Нет критерия поиска: укажите name, role, automation_id или element_class."
+        )
+    raw_limit = params.get("max_results")
+    limit = 10 if raw_limit is None else int(raw_limit)
+    if not 1 <= limit <= 50:
+        raise ValueError(
+            f"max_results={limit} вне диапазона 1..50."
+        )
+    filters["exact"] = bool(params.get("exact", False))
+    filters["enabled_only"] = bool(params.get("enabled_only", True))
+    filters["max_results"] = limit
+    return filters
+
+
+def node_matches_filters(node: Any, filters: dict[str, Any]) -> bool:
+    """Pure predicate shared by the daemon and its regression tests."""
+    if filters["enabled_only"] and not getattr(node, "enabled", True):
+        return False
+
+    def matches(value: str, query: str | None) -> bool:
+        if query is None:
+            return True
+        a = (value or "").casefold()
+        b = query.casefold()
+        return a == b if filters["exact"] else b in a
+
+    name = getattr(node, "text", "") if getattr(node, "text_source", "") == "name" else ""
+    return (
+        matches(name, filters.get("name"))
+        and matches(getattr(node, "role", ""), filters.get("role"))
+        and matches(getattr(node, "automation_id", ""), filters.get("automation_id"))
+        and matches(getattr(node, "class_name", ""), filters.get("element_class"))
+    )
+
+
+def validate_input_sequence(
+    steps: Any, monitor_index: int | None = None, image_width: int | None = None
+) -> tuple[list[tuple[str, dict[str, Any]]] | None, str]:
+    """Validates and prepares Class A steps without executing anything.
+
+    The caller's `capture` and `dry_run` are rejected inside a sequence: a macro
+    that silently ignored them would report success for steps the agent believed
+    it had configured. `capture=False` is injected here, not accepted from outside.
+    """
+    if not isinstance(steps, list) or not steps:
+        return None, "Пустой или некорректный steps: нужен непустой список."
+    if len(steps) > MAX_INPUT_SEQUENCE_STEPS:
+        return None, (f"Последовательность из {len(steps)} шагов превышает предел "
+                      f"{MAX_INPUT_SEQUENCE_STEPS}. Разбейте её на несколько вызовов.")
+
+    prepared: list[tuple[str, dict[str, Any]]] = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            return None, f"шаг {index} не является объектом"
+        kind = str(step.get("kind") or "mouse")
+        if kind not in INPUT_SEQUENCE_KINDS:
+            return None, (f"шаг {index}: kind {kind!r} неизвестен. Допустимо: "
+                          f"{', '.join(sorted(INPUT_SEQUENCE_KINDS))}.")
+        if step.get("dry_run"):
+            return None, f"шаг {index}: dry_run в последовательности не поддерживается"
+        if "capture" in step:
+            return None, f"шаг {index}: capture задаётся Последовательностью, не шагом"
+        step_mon = step.get("monitor_index")
+        if step_mon is not None and monitor_index is not None:
+            try:
+                if int(step_mon) != int(monitor_index):
+                    return None, (f"шаг {index}: monitor_index={step_mon} отличается от "
+                                  f"последовательности monitor_index={monitor_index}")
+            except (TypeError, ValueError):
+                return None, f"шаг {index}: некорректный monitor_index={step_mon!r}"
+
+        action, required = INPUT_SEQUENCE_KINDS[kind]
+        if kind in ("keyboard", "key"):
+            missing = ([] if ("text" in step or "hotkey" in step)
+                       else ["text или hotkey"])
+        else:
+            missing = [key for key in required if key not in step]
+        if missing:
+            return None, (f"шаг {index}: нет обязательных полей "
+                          f"{', '.join(missing)} для kind={kind!r}")
+
+        payload = {key: value for key, value in step.items() if key != "kind"}
+        payload["capture"] = False
+        if monitor_index is not None:
+            payload["monitor_index"] = monitor_index
+        if image_width is not None:
+            # Frame-space coordinates are meaningful only with the frame width the
+            # caller used. Without this, the final observation could be 1280 px wide
+            # while the individual clicks were scaled against the default width.
+            payload["image_width"] = image_width
+        prepared.append((action, payload))
+    return prepared, ""
 
 
 def pause_message() -> str:
@@ -1253,6 +1381,8 @@ class AutopilotDaemon:
                 return await self._action_probe_target(params)
             elif action == "get_snapshot":
                 return await self._action_get_snapshot(params)
+            elif action == "find_element":
+                return await self._action_find_element(params)
             elif action == "browser_landmarks":
                 return await self._action_browser_landmarks(params)
             elif action == "resolve_clickable":
@@ -1286,6 +1416,11 @@ class AutopilotDaemon:
                 # NON_INPUT_ACTIONS: it takes the input lock and stays blocked during
                 # USER_OVERRIDE, exactly like the single-step verbs it batches.
                 return await self._action_execute_batch(params)
+            elif action == "execute_input_sequence":
+                # One input lock for the whole sequence, but no OS-level transaction:
+                # the response says so. Each step still goes through the same guard as
+                # its single-action counterpart.
+                return await self._action_execute_input_sequence(params)
             elif action == "hud_state":
                 return await self._action_hud_state()
             elif action == "reset_override":
@@ -1335,6 +1470,119 @@ class AutopilotDaemon:
             except Exception as exc:  # a failed poll must not kill the loop
                 logger.debug(f"idle-resume poll failed: {exc}")
                 continue
+
+    async def _action_execute_input_sequence(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Runs Class A steps under one input lock and returns one final observation.
+
+        This is not an atomic transaction. S9 measured BlockInput as unavailable from
+        a non-elevated process, so the OS can still interleave other input. What is
+        guaranteed here is narrower and real: one daemon input-lock acquisition for
+        the whole sequence, no screenshot per step, and an immediate stop when a
+        human physically takes over.
+
+        Steps go through `_dispatch`, not `dispatch_action`: the latter would try to
+        re-acquire the same non-reentrant lock the sequence already holds. `_dispatch`
+        still applies the USER_OVERRIDE gate and each verb's own host guard, so the
+        safety layer is not bypassed.
+        """
+        prepared, error = validate_input_sequence(
+            params.get("steps"), params.get("monitor_index"), params.get("image_width")
+        )
+        if error:
+            return {"status": "error", "message": error}
+
+        observe = bool(params.get("observe_at_end", True))
+        mon_idx = params.get("monitor_index")
+        crop, crop_err, crop_meta = self._resolve_crop(
+            mon_idx, params.get("crop"), params.get("image_width")
+        )
+        if crop_err is not None:
+            return crop_err
+
+        since_tick = event_waiter.tick_now()
+        results: list[dict[str, Any]] = []
+        executed = 0
+        succeeded = 0
+        stopped_at: int | None = None
+        stop_reason = ""
+
+        for index, (action, payload) in enumerate(prepared or []):
+            # Check between steps as well as inside `_dispatch`: an override that
+            # arrives while a previous step is running must stop the rest of the
+            # sequence, not merely be reported at the end.
+            if self.input_ctrl.state == AutopilotState.USER_OVERRIDE:
+                stopped_at = index
+                stop_reason = pause_message()
+                break
+
+            resp = await self._dispatch(action, payload)
+            risk = resp.pop("_risk", None)
+            level = getattr(risk, "level", None)
+            status = resp.get("status")
+            if status != "ok":
+                executed += 1
+                results.append({
+                    "index": index,
+                    "kind": payload.get("kind", action),
+                    "action": action,
+                    "status": status,
+                    "risk_level": level,
+                    "message": resp.get("message", ""),
+                })
+                stopped_at = index
+                stop_reason = str(resp.get("message") or status)
+                break
+
+            executed += 1
+            succeeded += 1
+            data = resp.get("data") or {}
+            results.append({
+                "index": index,
+                "action": action,
+                "status": "ok",
+                "risk_level": level,
+                "message": data.get("message", ""),
+                "cursor_abs": data.get("cursor_abs"),
+            })
+
+        if self.input_ctrl.state == AutopilotState.USER_OVERRIDE and stopped_at is None:
+            stopped_at = len(prepared or [])
+            stop_reason = pause_message()
+
+        data: dict[str, Any] = {
+            "message": (f"Последовательность Class A: исполнено {executed} из "
+                        f"{len(prepared or [])}, подтверждено отправкой {succeeded}. "
+                        "Атомарности нет: BlockInput недоступен, только один захват "
+                        "очереди ввода демона."),
+            "atomic": False,
+            "lock_scope": "sequence",
+            "steps_total": len(prepared or []),
+            "executed": executed,
+            "succeeded": succeeded,
+            "stopped_at": stopped_at,
+            "stop_reason": stop_reason,
+            "results": results,
+            "state": self.input_ctrl.state.value,
+        }
+
+        if observe:
+            cursor_abs = self.input_ctrl.get_cursor_pos()
+            encoded, w, h, sx, sy, mon = await asyncio.to_thread(
+                self.vision.capture_screen,
+                monitor_index=mon_idx,
+                cursor_pos=cursor_abs,
+                wait_stabilization=True,
+                image_width=params.get("image_width"),
+                since_tick=since_tick,
+                crop=crop,
+            )
+            data.update(self._frame_block(
+                encoded, w, h, sx, sy, mon, cursor_abs,
+                **({"crop": crop_meta} if crop_meta else {}),
+            ))
+        else:
+            data["observation"] = "не запрашивалась (observe_at_end=False)"
+        return {"status": "ok", "data": data}
 
     async def _action_take_control(self, params: dict[str, Any]) -> dict[str, Any]:
         """Locks session control to AI, activates persistent HUD neon frame, and returns initial screenshot."""
@@ -1677,6 +1925,21 @@ class AutopilotDaemon:
 
         # Capture stabilized post-action screen
         cursor_abs = self.input_ctrl.get_cursor_pos()
+        if params.get("capture", True) is False:
+            # Internal path for execute_input_sequence. No frame, no region diff: the
+            # macro captures once at the end. `screen_changed` stays absent rather
+            # than False, because no comparison was made.
+            return {
+                "status": "ok",
+                "state": self.input_ctrl.state.value,
+                "_risk": self._risk_of("click"),
+                "data": {
+                    "message": f"Mouse {sub_action} at ({x}, {y}); "
+                               f"cursor desktop ({cursor_abs[0]}, {cursor_abs[1]}).",
+                    "cursor_abs": list(cursor_abs),
+                    "capture": False,
+                },
+            }
         encoded_webp, w, h, sx, sy, mon = await asyncio.to_thread(
             self.vision.capture_screen,
             monitor_index=mon_idx,
@@ -1836,6 +2099,18 @@ class AutopilotDaemon:
 
         # Capture stabilized screen
         cursor_abs = self.input_ctrl.get_cursor_pos()
+        if params.get("capture", True) is False:
+            return {
+                "status": "ok",
+                "state": self.input_ctrl.state.value,
+                "_risk": level,
+                "data": {
+                    "message": (f"Keyboard action sent (text={bool(text)}, "
+                                f"hotkey={hotkey}); ввод не верифицируется."),
+                    "cursor_abs": list(cursor_abs),
+                    "capture": False,
+                },
+            }
         encoded_webp, w, h, sx, sy, mon = await asyncio.to_thread(
             self.vision.capture_screen,
             monitor_index=mon_idx,
@@ -1931,6 +2206,19 @@ class AutopilotDaemon:
         await self._flash_monitor(mon_idx, "reversible", f"scroll {direction}")
 
         cursor_abs = self.input_ctrl.get_cursor_pos()
+        if params.get("capture", True) is False:
+            # Internal path for execute_input_sequence. No frame, no region diff: the
+            # macro captures once at the end. `screen_changed` stays absent rather
+            # than False, because no comparison was made.
+            return {
+                "status": "ok",
+                "state": self.input_ctrl.state.value,
+                "data": {
+                    "message": f"Scrolled {direction} by {amount} clicks.",
+                    "cursor_abs": list(cursor_abs),
+                    "capture": False,
+                },
+            }
         encoded_webp, w, h, sx, sy, mon = await asyncio.to_thread(
             self.vision.capture_screen,
             monitor_index=mon_idx,
@@ -2301,6 +2589,101 @@ class AutopilotDaemon:
             "nodes": nodes[:150],
         }
         return {"status": "ok", "data": data}
+
+    async def _action_find_element(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Finds controls by name/role/id inside one bounded UIA snapshot.
+
+        This is a search layer, not a new accessibility backend: it walks the same
+        bounded tree as `get_snapshot` and applies the same continuation semantics.
+        The point is to turn "find the button called Овал" into one call that returns
+        a usable `path` and a frame-space target, instead of dumping 150 nodes at the
+        model and hoping it spots the right line.
+        """
+        try:
+            filters = normalize_find_filters(params)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+
+        handle, how = await self._resolve_target(params)
+        if handle is None:
+            return {"status": "error", "message": how}
+
+        budget_ms = params.get("time_budget_ms")
+        max_nodes = int(params.get("max_nodes") or DEFAULT_MAX_NODES)
+        max_depth = int(params.get("max_depth") or DEFAULT_MAX_DEPTH)
+        if not 1 <= max_nodes <= 2000:
+            return {"status": "error", "message": "max_nodes должен быть в диапазоне 1..2000."}
+        if not 1 <= max_depth <= 40:
+            return {"status": "error", "message": "max_depth должен быть в диапазоне 1..40."}
+        budget_s = float(budget_ms) / 1000.0 if budget_ms else DEFAULT_TIME_BUDGET_S
+        if not 0.01 <= budget_s <= 10.0:
+            return {"status": "error", "message": "time_budget_ms должен быть в диапазоне 10..10000."}
+
+        snap = await asyncio.to_thread(
+            lambda: self.uia.snapshot(
+                handle,
+                max_depth=max_depth,
+                max_nodes=max_nodes,
+                time_budget_s=budget_s,
+            )
+        )
+        mon_idx = params.get("monitor_index")
+        bbox, mon = await asyncio.to_thread(self.vision.get_monitor_bounds, mon_idx)
+        containing = await asyncio.to_thread(self._containing_monitor_index, handle)
+        hint = None
+        if containing is not None and containing != mon.index:
+            hint = (f"Окно находится на мониторе {containing}, а поиск запрошен для "
+                    f"монитора {mon.index}: координаты недействительны. Повторите с "
+                    f"monitor_index={containing}.")
+
+        matches: list[dict[str, Any]] = []
+        matched_total = 0
+        for node in snap.nodes:
+            if not node_matches_filters(node, filters):
+                continue
+            matched_total += 1
+            if len(matches) >= filters["max_results"]:
+                continue
+            point = (bbox, node.clickable[0], node.clickable[1]) if node.clickable else None
+            fp = self._frame_point(*point) if point else None
+            matches.append({
+                "path": node.path,
+                "role": node.role,
+                "text": node.text,
+                "text_source": node.text_source,
+                "automation_id": node.automation_id,
+                "class_name": node.class_name,
+                "patterns": list(node.patterns),
+                "enabled": node.enabled,
+                "offscreen": node.offscreen,
+                "abs_point": list(node.clickable) if node.clickable else None,
+                "frame_point": fp,
+            })
+
+        return {
+            "status": "ok",
+            "data": {
+                "handle": handle,
+                "resolution": how,
+                "monitor": {
+                    "index": mon.index, "name": mon.name,
+                    "bounds": [bbox["left"], bbox["top"], bbox["width"], bbox["height"]],
+                },
+                "filters": {key: value for key, value in filters.items()},
+                "matched_total": matched_total,
+                "returned": len(matches),
+                "truncated": snap.truncated,
+                "truncated_reason": snap.truncated_reason,
+                "next_token": snap.next_token,
+                "elapsed_ms": round(snap.elapsed_ms, 1),
+                "queries": snap.queries,
+                "failed_queries": snap.failed_queries,
+                "minimized": snap.minimized,
+                "monitor_hint": hint,
+                "warnings": snap.warnings,
+                "matches": matches,
+            },
+        }
 
     async def _action_browser_landmarks(self, params: dict[str, Any]) -> dict[str, Any]:
         """Finds browser chrome addresses in the existing UIA tree, without CDP/BiDi.
