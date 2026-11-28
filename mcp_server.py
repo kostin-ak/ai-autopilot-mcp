@@ -2031,6 +2031,93 @@ async def find_text_on_screen(
     return "\n".join(header)
 
 
+@mcp.tool(structured_output=False)
+async def find_text_context(
+    text: str,
+    hwnd: int | None = None,
+    window_title: str | None = None,
+    window_class: str | None = None,
+    monitor_index: int | None = None,
+    fuzzy: bool = True,
+    radius: int = 60,
+    max_matches: int = 8,
+    max_results: int = 5,
+    max_nodes: int | None = None,
+    max_depth: int | None = None,
+    time_budget_ms: int | None = None,
+) -> str:
+    """Finds OCR text and links it to nearby UIA nodes from one bounded tree.
+
+    This is the fusion path for partially opaque applications: the accessibility
+    tree exists but its names are empty or unreliable, so OCR reads the label
+    while UIA still supplies a control path. The two observations are reported
+    side by side. A linked path means spatial proximity, not identity; confirm
+    the control before acting on it.
+
+    Args:
+        text: Text to locate in the captured frame.
+        hwnd: Window whose UIA tree supplies context. Takes priority.
+        window_title: Substring of the window title.
+        window_class: Win32 window class, narrows a title search.
+        monitor_index: Monitor to capture and map coordinates against.
+        fuzzy: Normalize case, homoglyphs and punctuation (default True).
+        radius: Maximum frame-pixel distance from an OCR box to a UIA point, 0..500.
+        max_matches: OCR matches to enrich, 1..40.
+        max_results: UIA neighbours per match, 1..20.
+        max_nodes: Maximum nodes inspected, 1..2000.
+        max_depth: Maximum tree depth, 1..40.
+        time_budget_ms: Bounded walk budget, 10..10000 ms.
+    """
+    resp = await _send_daemon_request("find_text_context", {
+        "text": text, "hwnd": hwnd, "window_title": window_title,
+        "class_name": window_class, "monitor_index": monitor_index,
+        "fuzzy": fuzzy, "radius": radius, "max_matches": max_matches,
+        "max_results": max_results, "max_nodes": max_nodes,
+        "max_depth": max_depth, "time_budget_ms": time_budget_ms,
+    })
+    if resp.get("status") != "ok":
+        return f"Поиск текста не выполнен: {resp.get('message', 'Неизвестная ошибка')}"
+    d = resp.get("data", {})
+    mon = d.get("monitor") or {}
+    lines = [
+        f"Поиск {d.get('needle')!r} на мониторе {mon.get('index')}, "
+        f"{d.get('match_count')} совпадений, OCR {d.get('ocr_ms')} мс.",
+    ]
+    context = d.get("context") or {}
+    lines.append(
+        f"  контекст: {context.get('status')} handle={context.get('handle')} "
+        f"({context.get('resolution')}), узлов={context.get('node_count')}, "
+        f"с именами={context.get('named_nodes')}, связанных={context.get('linked_total')}"
+    )
+    if context.get("monitor_hint"):
+        lines.append(f"  {context['monitor_hint']}")
+    if d.get("hint"):
+        lines.append(f"  {d['hint']}")
+
+    for match in d.get("matches") or []:
+        lines.append(
+            f"  OCR {match.get('text')!r} ({match.get('kind')}) "
+            f"@ {match.get('center')} box={match.get('box')}"
+        )
+        for node in match.get("ui") or []:
+            point = node.get("frame_point")
+            flags = []
+            if node.get("inside_box"):
+                flags.append("внутри box")
+            if node.get("offscreen"):
+                flags.append("вне экрана")
+            lines.append(
+                f"    path={node.get('path')} [{node.get('role')}] "
+                f"{node.get('text')!r} id={node.get('automation_id')!r} "
+                f"@{point} d={node.get('distance')}"
+                + (f" ({', '.join(flags)})" if flags else "")
+            )
+        if not match.get("ui"):
+            lines.append("    рядом UIA-узлов нет; доступен только пиксельный адрес")
+    lines.append(f"  {context.get('note', '')}")
+    return "\n".join(lines)
+
+
 # Unstructured on purpose: up to 120 OCR lines with boxes. See ContentBlock.
 @mcp.tool(structured_output=False)
 async def read_screen_text(

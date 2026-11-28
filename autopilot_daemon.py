@@ -109,6 +109,9 @@ NON_INPUT_ACTIONS: frozenset[str] = frozenset({
     "attach_window",
     "get_attached_window",
     "detach_window",
+    # OCR and a bounded UIA tree are both observations. Linking their results
+    # moves no cursor and restores no window, so a paused session can still read.
+    "find_text_context",
     "list_app_profiles",
     "get_app_profile",
     # Named task memory is observation plus daemon-local bookkeeping. It does
@@ -424,6 +427,20 @@ def describe_find_change(before: dict[str, Any], after: dict[str, Any]) -> list[
         if old != new:
             changes.append({"field": field, "before": old, "after": new})
     return changes
+
+
+def distance_to_frame_box(point: list[int] | tuple[int, int],
+                          box: list[int] | tuple[int, int, int, int]) -> float:
+    """Frame-pixel distance from a point to a box; zero when the point is inside.
+
+    Center-to-center distance would rank a short label and a wide button badly:
+    a clickable point at the edge of a box is still inside the thing OCR read.
+    """
+    x, y = point
+    bx, by, bw, bh = box
+    dx = max(bx - x, 0, x - (bx + bw - 1))
+    dy = max(by - y, 0, y - (by + bh - 1))
+    return (dx * dx + dy * dy) ** 0.5
 
 
 def validate_input_sequence(
@@ -1585,6 +1602,8 @@ class AutopilotDaemon:
                 return await self._action_read_screen_text(params)
             elif action == "find_text_on_screen":
                 return await self._action_find_text_on_screen(params)
+            elif action == "find_text_context":
+                return await self._action_find_text_context(params)
             elif action == "wait_for_text":
                 return await self._action_wait_for_text(params)
             elif action == "wait_for_event":
@@ -4255,6 +4274,170 @@ class AutopilotDaemon:
                 "либо прочитайте экран целиком через read_screen_text и посмотрите, "
                 "что распозналось на самом деле."
             )
+        return {"status": "ok", "data": data}
+
+    async def _action_find_text_context(
+        self, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Links OCR text to nearby UIA nodes from one bounded tree walk.
+
+        On partially opaque targets the tree exists but names are empty or
+        unreliable. Pixel OCR can read the label while UIA can still supply the
+        control path -- but proximity is only evidence of neighbourhood, never
+        proof of identity. The response keeps the two observations separate and
+        says so, so an agent cannot mistake a nearby node for the text's owner
+        without confirming it.
+        """
+        needle = params.get("text")
+        if not needle or not str(needle).strip():
+            return {"status": "error", "message": "Не указан text для поиска."}
+        try:
+            max_matches = int(params.get("max_matches") or 8)
+            max_results = int(params.get("max_results") or 5)
+            radius = float(params.get("radius") if params.get("radius") is not None else 60)
+            max_nodes = int(params.get("max_nodes") or DEFAULT_MAX_NODES)
+            max_depth = int(params.get("max_depth") or DEFAULT_MAX_DEPTH)
+            budget_ms = params.get("time_budget_ms")
+            budget_s = (float(budget_ms) / 1000.0 if budget_ms
+                        else DEFAULT_TIME_BUDGET_S)
+        except (TypeError, ValueError) as exc:
+            return {"status": "error", "message": f"Некорректный параметр: {exc}"}
+        if not 1 <= max_matches <= 40:
+            return {"status": "error", "message": "max_matches должен быть 1..40."}
+        if not 1 <= max_results <= 20:
+            return {"status": "error", "message": "max_results должен быть 1..20."}
+        if not 0 <= radius <= 500:
+            return {"status": "error", "message": "radius должен быть 0..500."}
+        if not 1 <= max_nodes <= 2000:
+            return {"status": "error", "message": "max_nodes должен быть 1..2000."}
+        if not 1 <= max_depth <= 40:
+            return {"status": "error", "message": "max_depth должен быть 1..40."}
+        if not 0.01 <= budget_s <= 10.0:
+            return {"status": "error", "message": "time_budget_ms должен быть 10..10000."}
+
+        page, width, height, mon = await self._ocr_capture(params)
+        if page.error:
+            return {"status": "error", "message": page.error}
+        matches = page.find(str(needle), fuzzy=bool(params.get("fuzzy", True)))
+        data = self._ocr_envelope(mon, width, height, page)
+        data.update({
+            "needle": str(needle),
+            "match_count": len(matches),
+            "matches": [
+                {
+                    "text": match.text, "kind": match.kind,
+                    "box": [match.x, match.y, match.w, match.h],
+                    "center": list(match.center), "line_text": match.line_text,
+                    "ui": [],
+                }
+                for match in matches[:max_matches]
+            ],
+        })
+        if not matches:
+            data["hint"] = (
+                "Совпадений нет, но это не доказательство отсутствия текста: "
+                "OCR ошибается в отдельных буквах. Прочитайте экран целиком "
+                "через read_screen_text и сверьте распознанную строку."
+            )
+
+        handle, how = await self._resolve_target(params)
+        if handle is None:
+            data["context"] = {
+                "status": "ocr_only",
+                "message": f"UIA-контекст недоступен: {how}",
+            }
+            return {"status": "ok", "data": data}
+
+        snap = await asyncio.to_thread(
+            lambda: self.uia.snapshot(
+                handle, max_depth=max_depth, max_nodes=max_nodes,
+                time_budget_s=budget_s,
+            )
+        )
+        bbox, _snap_mon = await asyncio.to_thread(
+            self.vision.get_monitor_bounds, params.get("monitor_index")
+        )
+        containing = await asyncio.to_thread(self._containing_monitor_index, handle)
+        hint = None
+        if containing is not None and containing != mon.index:
+            hint = (
+                f"Окно находится на мониторе {containing}, а OCR читал монитор "
+                f"{mon.index}: привязка к UIA недостоверна."
+            )
+
+        nodes: list[dict[str, Any]] = []
+        for node in snap.nodes:
+            if not node.clickable:
+                continue
+            point = self._frame_point(bbox, node.clickable[0], node.clickable[1])
+            if point is None:
+                continue
+            rect = None
+            if node.bounds:
+                top_left = self._frame_point(bbox, node.bounds[0], node.bounds[1])
+                bottom_right = self._frame_point(
+                    bbox, node.bounds[2] - 1, node.bounds[3] - 1
+                )
+                if top_left and bottom_right:
+                    rect = [
+                        top_left[0], top_left[1],
+                        bottom_right[0] - top_left[0] + 1,
+                        bottom_right[1] - top_left[1] + 1,
+                    ]
+            nodes.append({
+                "path": node.path,
+                "role": node.role,
+                "text": node.text,
+                "text_source": node.text_source,
+                "automation_id": node.automation_id,
+                "class_name": node.class_name,
+                "patterns": list(node.patterns),
+                "enabled": node.enabled,
+                "offscreen": node.offscreen,
+                "frame_point": point,
+                "frame_rect": rect,
+            })
+
+        linked_total = 0
+        for match_data in data["matches"]:
+            ranked = []
+            for node in nodes:
+                distance = distance_to_frame_box(
+                    node["frame_point"], match_data["box"]
+                )
+                if distance <= radius:
+                    ranked.append({
+                        **node, "distance": round(distance, 1),
+                        "inside_box": distance == 0,
+                    })
+            ranked.sort(key=lambda item: (item["distance"], item["path"]))
+            linked_total += len(ranked)
+            match_data["ui"] = ranked[:max_results]
+
+        named = sum(
+            1 for node in nodes if node["text_source"] == "name" and node["text"]
+        )
+        status = "linked" if linked_total else "ocr_only"
+        data["context"] = {
+            "status": status,
+            "handle": handle,
+            "resolution": how,
+            "node_count": len(snap.nodes),
+            "localized_nodes": len(nodes),
+            "named_nodes": named,
+            "radius": radius,
+            "linked_total": linked_total,
+            "truncated": snap.truncated,
+            "truncated_reason": snap.truncated_reason,
+            "next_token": snap.next_token,
+            "monitor_hint": hint,
+            "warnings": snap.warnings[:3],
+            "note": (
+                "Близость — не тождество: UIA-путь описывает соседний элемент "
+                "кадра, а не обязательно владельца распознанного текста. "
+                "Подтвердите связь наблюдением перед действием."
+            ),
+        }
         return {"status": "ok", "data": data}
 
     async def _action_wait_for_text(self, params: dict[str, Any]) -> dict[str, Any]:

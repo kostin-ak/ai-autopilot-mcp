@@ -796,6 +796,7 @@ class TestToolDescriptions:
         "launch_app", "attach_window", "get_attached_window", "detach_window",
         "list_app_profiles", "get_app_profile",
         "remember_task", "recall_task", "forget_task", "list_tasks",
+        "find_text_context",
     }
 
     def test_element_verbs_match_the_daemon_dispatch(self):
