@@ -906,9 +906,10 @@ class AutopilotDaemon:
                     "message": (f"duration_ms должно быть целым числом, получено "
                                 f"{duration!r}; клавиши НЕ отправлены.")}
 
-        fg_pid = await asyncio.to_thread(host_guard.foreground_pid)
-        app = (self.host_tree.names.get(fg_pid, "") if self.host_tree and fg_pid
-               else "")
+        fg_hwnd = await asyncio.to_thread(host_guard.foreground_window)
+        fg_pid = (await asyncio.to_thread(host_guard.pid_of_window, fg_hwnd)
+                  if fg_hwnd else None)
+        app = self._app_context(fg_pid, fg_hwnd)
         # Classified as a hotkey rather than as an unknown verb, and against the focused
         # application: holding Enter for a second in a messenger is the send action, and
         # the level has to say so or the batch policy would treat it as reversible.
@@ -917,6 +918,12 @@ class AutopilotDaemon:
                                           f"клавиши {hotkey!r} в {app or 'фокусе'}",
                                           "hold_key")) is not None:
             return refusal
+
+        gate = await self._require_physical_confirmation(
+            level, f"удержание {hotkey!r} в приложении {app or '(не определено)'}")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
 
         since_tick = event_waiter.tick_now()
         self.input_ctrl.set_state(AutopilotState.AI_ACTIVE)
@@ -1486,6 +1493,93 @@ class AutopilotDaemon:
                                         critical_apps=config.CRITICAL_APPS)
         return risk.classify_click(app=app, critical_apps=config.CRITICAL_APPS)
 
+    def _app_context(self, pid: int | None, hwnd: int | None = None) -> str:
+        """Process name plus window caption used for sensitive-app matching."""
+        name = ""
+        if self.host_tree is not None and pid:
+            name = self.host_tree.names.get(pid, "")
+        title = host_guard.window_title(hwnd) if hwnd else ""
+        if name and title:
+            return title if name.casefold() in title.casefold() else f"{name} — {title}"
+        return name or title
+
+    async def _require_physical_confirmation(self, level: risk.Risk,
+                                             description: str) -> dict[str, Any] | None:
+        """Holds a sensitive action until the operator presses Ctrl+Alt+Enter.
+
+        The approval is not inferred from the conversation, from a tool parameter or
+        from the agent's own injected keystrokes. It comes from the low-level keyboard
+        hook, is bound to this one request, and is cleared in ``finally`` so a timeout
+        cannot leave an armed approval for the next action.
+
+        Returns a refusal/interruption envelope when the action must not run, or None
+        when the operator approved it. A timeout is `refused`, not `error`: no action
+        failed, the policy simply did not receive its separate approval.
+        """
+        if not config.SENSITIVE_CONFIRMATION_ENABLED:
+            return None
+        if not level.critical_app:
+            return None
+
+        timeout_s = max(0.1, float(config.SENSITIVE_CONFIRMATION_TIMEOUT_S))
+        hotkey = config.SENSITIVE_CONFIRMATION_HOTKEY
+        shown = f"{description}; {hotkey}, {timeout_s:g} с"
+        try:
+            request = self.input_ctrl.request_physical_confirmation(shown)
+        except Exception as exc:
+            logger.error("Cannot arm physical confirmation: %s", exc)
+            return {
+                "status": "refused",
+                "guard": "physical_confirmation",
+                "sensitive_app": level.app,
+                "message": (
+                    "Не удалось включить физическое подтверждение; чувствительное "
+                    f"действие не выполнено. Причина: {exc}"
+                ),
+            }
+
+        try:
+            try:
+                self.overlay.sig_confirmation_request.emit(shown, int(timeout_s + 0.999))
+            except Exception as exc:  # presentation must not approve or refuse by itself
+                logger.debug("confirmation prompt failed: %s", exc)
+            self.audit.record(audit.TraceRecord(
+                action="physical_confirmation", kind="request", target=description,
+                level=level.level, status="pending",
+                message=f"ожидается {hotkey} в течение {timeout_s:g} с"))
+
+            approved = await asyncio.to_thread(request.event.wait, timeout_s)
+            state = getattr(self.input_ctrl, "state", None)
+            if approved and state == AutopilotState.USER_OVERRIDE:
+                outcome = "interrupted"
+            else:
+                outcome = "confirmed" if approved else "timeout"
+        finally:
+            self.input_ctrl.cancel_physical_confirmation(request)
+            try:
+                self.overlay.sig_confirmation_clear.emit()
+            except Exception as exc:  # pragma: no cover - presentation must not fail actions
+                logger.debug("confirmation clear failed: %s", exc)
+
+        self.audit.record(audit.TraceRecord(
+            action="physical_confirmation", kind=outcome, target=description,
+            level=level.level, ok=(outcome == "confirmed"), status=outcome))
+        if outcome == "confirmed":
+            return None
+        if outcome == "interrupted":
+            return {"status": "interrupted", "state": AutopilotState.USER_OVERRIDE.value,
+                    "message": pause_message()}
+        return {
+            "status": "refused",
+            "guard": "physical_confirmation",
+            "sensitive_app": level.app,
+            "message": (
+                f"Физическое подтверждение не получено за {timeout_s:g} с. "
+                f"Чувствительное действие не выполнено: нажмите {hotkey}, "
+                "когда демон покажет запрос на HUD, и повторите вызов."
+            ),
+        }
+
     def _record_trace(self, action: str, params: dict[str, Any],
                       resp: dict[str, Any], elapsed_s: float,
                       level: risk.Risk | None = None) -> None:
@@ -2028,11 +2122,25 @@ class AutopilotDaemon:
         # no visible trace on the desktop. Coordinate actions get no override: unlike
         # a window-addressed verb, nothing in the request says what the point will
         # land on, so an "I meant to" from the caller is not evidence.
+        hwnd = await asyncio.to_thread(host_guard.hwnd_at_point, abs_x, abs_y)
+        pid = await asyncio.to_thread(host_guard.pid_of_window, hwnd) if hwnd else None
+        app = self._app_context(pid, hwnd)
         guard = self._host_refusal(
-            await asyncio.to_thread(host_guard.pid_at_point, abs_x, abs_y),
-            False, f"точка ({abs_x}, {abs_y})", "mouse_action")
+            pid, False, f"точка ({abs_x}, {abs_y})", "mouse_action")
         if guard is not None:
             return guard
+
+        level = self._risk_of("click", app=app)
+        committing_click = sub_action in (
+            "click", "double_click", "right_click", "middle_click",
+            "triple_click", "mouse_down", "drag",
+        )
+        if committing_click:
+            gate = await self._require_physical_confirmation(
+                level, f"mouse {sub_action} в ({abs_x}, {abs_y}), приложение {app or '?'}")
+            if gate is not None:
+                gate["_risk"] = level
+                return gate
 
         # Tick taken before anything happens, so the event path can tell a change
         # caused by this action from one that was already in flight. Taken after the
@@ -2135,7 +2243,7 @@ class AutopilotDaemon:
             return {
                 "status": "ok",
                 "state": self.input_ctrl.state.value,
-                "_risk": self._risk_of("click"),
+                "_risk": level,
                 "data": {
                     "message": f"Mouse {sub_action} at ({x}, {y}); "
                                f"cursor desktop ({cursor_abs[0]}, {cursor_abs[1]}).",
@@ -2185,7 +2293,7 @@ class AutopilotDaemon:
         return {
             "status": "ok",
             "state": self.input_ctrl.state.value,
-            "_risk": self._risk_of("click"),
+            "_risk": level,
             "data": self._frame_block(
                 encoded_webp, w, h, sx, sy, mon, cursor_abs,
                 requested=[x, y],
@@ -2247,9 +2355,10 @@ class AutopilotDaemon:
         # focus -- so the guard has to resolve the focused window first. Text and a
         # hotkey are classified separately: typing into a field is a write, while
         # Enter in a messenger is the send action.
-        fg_pid = await asyncio.to_thread(host_guard.foreground_pid)
-        app = (self.host_tree.names.get(fg_pid, "") if self.host_tree and fg_pid
-               else "")
+        fg_hwnd = await asyncio.to_thread(host_guard.foreground_window)
+        fg_pid = (await asyncio.to_thread(host_guard.pid_of_window, fg_hwnd)
+                  if fg_hwnd else None)
+        app = self._app_context(fg_pid, fg_hwnd)
         guard = self._host_refusal(fg_pid, False,
                                    f"активное окно (pid {fg_pid})", "keyboard_action")
         if guard is not None:
@@ -2290,6 +2399,13 @@ class AutopilotDaemon:
                     ),
                 },
             }
+
+        gate = await self._require_physical_confirmation(
+            level, f"keyboard {'hotkey ' + str(hotkey) if hotkey else 'text'} "
+                   f"в приложение {app or '(не определено)'}")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
 
         self.input_ctrl.set_state(AutopilotState.AI_ACTIVE)
 
@@ -3791,12 +3907,10 @@ class AutopilotDaemon:
         # request.
         identity = await asyncio.to_thread(self.uia.node_identity, handle, str(path))
         control_name = (identity or {}).get("name", "")
-        app = ""
         pid = (identity or {}).get("pid")
         if pid is None:
             pid = await asyncio.to_thread(host_guard.pid_of_window, handle)
-        if self.host_tree is not None and pid:
-            app = self.host_tree.names.get(pid, "")
+        app = self._app_context(pid, handle)
         level = self._risk_of("element", verb=str(kind), control_name=control_name,
                               app=app)
 
@@ -3828,6 +3942,12 @@ class AutopilotDaemon:
                     ),
                 },
             }
+
+        gate = await self._require_physical_confirmation(
+            level, f"{kind} на элементе {control_name!r} в приложении {app or '(не определено)'}")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
 
         res = await asyncio.to_thread(handler, self.uia, handle, str(path), params)
         await self._flash_element(handle, str(path), level.level, str(kind))
@@ -3978,8 +4098,8 @@ class AutopilotDaemon:
 
         info = await asyncio.to_thread(self._safe_target_info, handle)
         pid = info.get("pid") or await asyncio.to_thread(host_guard.pid_of_window,
-                                                         handle)
-        app = (self.host_tree.names.get(pid, "") if self.host_tree and pid else "")
+                                                          handle)
+        app = self._app_context(pid, handle)
         # The window title stands in for a control name: these verbs act on the
         # window itself, so the title is the only semantics the target carries.
         level = self._risk_of("element", verb=str(kind),
@@ -4009,6 +4129,13 @@ class AutopilotDaemon:
                     ),
                 },
             }
+
+        gate = await self._require_physical_confirmation(
+            level, f"{kind} окна {info.get('title', '')!r} "
+                   f"в приложении {app or '(не определено)'}")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
 
         res = await asyncio.to_thread(handler, self.uia, handle, params)
         await self._flash_window(handle, level.level, str(kind))

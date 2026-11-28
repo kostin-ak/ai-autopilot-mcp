@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from ctypes import wintypes
+from dataclasses import dataclass
 
 import pyperclip
 
@@ -28,6 +29,21 @@ if sys.platform == "win32":
 
 class InterruptedByUserError(Exception):
     """Raised when physical user activity interrupts an autonomous action."""
+
+
+@dataclass(frozen=True)
+class ConfirmationRequest:
+    """One pending physical confirmation.
+
+    The event is set only by the low-level keyboard hook, after it has rejected
+    injected events. A plain boolean on the controller would be ambiguous: a stale
+    approval from an earlier request could confirm a different action, and a timeout
+    would have to race with the hook over clearing it. Bound to one request, the
+    approval cannot outlive the action that asked for it.
+    """
+
+    description: str
+    event: threading.Event
 
 
 # Accepted values for the free-form string parameters of the mouse actions.
@@ -519,6 +535,14 @@ class InputController:
         # Key state tracking for reset hotkey (Ctrl + Alt + Space)
         self._ctrl_down: bool = False
         self._alt_down: bool = False
+        # Physical-only modifier state for the sensitive-action confirmation hotkey.
+        # The reset flags above intentionally include injected modifiers; using them
+        # here would let injected keys satisfy half of a "physical" gesture.
+        self._physical_ctrl_down: bool = False
+        self._physical_alt_down: bool = False
+
+        self._confirm_lock = threading.Lock()
+        self._confirmation: ConfirmationRequest | None = None
 
         self._start_hooks()
 
@@ -562,6 +586,42 @@ class InputController:
             logger.info("Resetting USER_OVERRIDE back to IDLE.")
             self._drop_stale_physical_position()
             self.set_state(AutopilotState.IDLE)
+
+    def request_physical_confirmation(self, description: str) -> ConfirmationRequest:
+        """Arms the physical confirmation hotkey for exactly one pending action.
+
+        Only the daemon's input lock allows one mutating action at a time, but the
+        gate enforces that independently: two approvals sharing one hotkey would let
+        one operator gesture release two different actions.
+        """
+        request = ConfirmationRequest(str(description), threading.Event())
+        with self._confirm_lock:
+            if self._confirmation is not None:
+                raise RuntimeError("physical confirmation is already pending")
+            self._confirmation = request
+        return request
+
+    def cancel_physical_confirmation(self, request: ConfirmationRequest) -> None:
+        """Disarms a request on timeout, interruption or a failed presentation."""
+        with self._confirm_lock:
+            if self._confirmation is request:
+                self._confirmation = None
+
+    def _consume_physical_confirmation(self) -> ConfirmationRequest | None:
+        """Takes the pending request, if any, and wakes the waiting daemon."""
+        with self._confirm_lock:
+            request = self._confirmation
+            self._confirmation = None
+        if request is not None:
+            request.event.set()
+        return request
+
+    def _is_confirmation_key(self, vk: int, is_injected: bool,
+                             ctrl_down: bool, alt_down: bool) -> bool:
+        """Pure decision used by the keyboard hook; physical modifiers only."""
+        if is_injected or vk != config.VK_RETURN or not (ctrl_down and alt_down):
+            return False
+        return self._consume_physical_confirmation() is not None
 
     def maybe_auto_resume(self) -> bool:
         """Returns control to the agent once the human stops touching input.
@@ -736,8 +796,21 @@ class InputController:
 
             if vk in (config.VK_CONTROL, 0xA2, 0xA3):
                 self._ctrl_down = is_key_down
+                if not is_injected:
+                    self._physical_ctrl_down = is_key_down
             elif vk in (config.VK_MENU, 0xA4, 0xA5):
                 self._alt_down = is_key_down
+                if not is_injected:
+                    self._physical_alt_down = is_key_down
+
+            # Sensitive-action confirmation is checked before the override trigger:
+            # consuming it keeps the gesture from also becoming a human interruption.
+            if self._is_confirmation_key(
+                    vk, is_injected, self._physical_ctrl_down, self._physical_alt_down):
+                logger.info("Physical confirmation accepted for a sensitive action.")
+                self._physical_ctrl_down = False
+                self._physical_alt_down = False
+                return 1  # Consume the hotkey
 
             # Hotkey check: Ctrl + Alt + Space resets override
             if is_key_down and vk == config.VK_SPACE and self._ctrl_down and self._alt_down:

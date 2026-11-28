@@ -262,6 +262,55 @@ def pid_of_window(hwnd: int) -> int | None:
         return None
 
 
+def window_title(hwnd: int) -> str:
+    """Window caption, used together with the process name for sensitive-app matching.
+
+    A process name alone misses a webmail or banking page in the operator's browser:
+    its image is ``firefox.exe`` no matter whose money is on screen. The caption is
+    cheap to read and is combined with the process name, never substituted for it.
+    """
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        length = user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+        if length <= 0:
+            return ""
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(wintypes.HWND(hwnd), buffer, length + 1)
+        return str(buffer.value)
+    except (OSError, ValueError):
+        return ""
+
+
+def hwnd_at_point(x: int, y: int) -> int | None:
+    """Window under a physical desktop point, or None when it cannot be resolved."""
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = [wintypes.POINT]
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        return int(hwnd) or None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def foreground_window() -> int | None:
+    """Focused window handle, the target of every keyboard action."""
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+        return int(hwnd) or None
+    except (OSError, ValueError):
+        return None
+
+
 def foreground_pid() -> int | None:
     """Owning process of the focused window.
 

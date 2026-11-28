@@ -331,6 +331,10 @@ async def mouse_action(
     requested point whenever a move was clipped or interrupted -- that difference is
     the signal a click failed.
 
+    Clicking inside a password, finance or mail application requires the operator's
+    physical Ctrl+Alt+Enter while the daemon shows its HUD prompt. A timeout is a
+    refusal; it cannot be overridden with a tool parameter.
+
     `instant=True` skips the predictive marker and the smooth cursor sweep, jumping
     straight to the target. Use it for transient UI -- cascading menus, hover popups --
     where the sweep itself opens and closes submenus mid-gesture: measured live on
@@ -419,6 +423,10 @@ async def keyboard_action(
 
     Text delivery is not verified and cannot be: the response says the events were sent,
     not that the target received them. When the answer matters, re-read the field.
+
+    Typing into a password, finance or mail application requires the operator's
+    physical Ctrl+Alt+Enter while the daemon shows its HUD prompt. A timeout is a
+    refusal; the agent cannot approve its own action.
 
     `crop` returns the resulting frame as a native-resolution region, see
     get_screen_state.
@@ -1399,6 +1407,10 @@ async def act_on_element(
     change -- that is a real failure mode, not a theoretical one: on a terminal
     ValuePattern.SetValue reports IsReadOnly=0, accepts the call, and changes
     nothing at all.
+
+    Mutations in password, finance or mail applications additionally require the
+    operator's physical Ctrl+Alt+Enter while the daemon shows its HUD prompt. The
+    target application is read from the resolved element, not from this request.
 
     Actions:
       'invoke'           - press a button or menu item. Not verifiable; confirm the

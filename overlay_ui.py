@@ -53,6 +53,8 @@ class HUDOverlayWindow(QMainWindow):
     sig_set_target_rect = pyqtSignal(int, int, int, int)
     sig_show_target = pyqtSignal(int, int)
     sig_flash_action = pyqtSignal(int, int, int, int, str, str)
+    sig_confirmation_request = pyqtSignal(str, int)
+    sig_confirmation_clear = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -86,11 +88,17 @@ class HUDOverlayWindow(QMainWindow):
         self._flash_timer.setInterval(config.ACTION_HIGHLIGHT_TICK_MS)
         self._flash_timer.timeout.connect(self._on_flash_tick)
 
+        # Physical confirmation prompt. The overlay is excluded from capture, so the
+        # operator sees the request while the agent's screenshots do not.
+        self._confirmation: tuple[str, int] | None = None
+
         # Wire up signals
         self.sig_set_state.connect(self.set_state)
         self.sig_set_target_rect.connect(self._on_set_target_rect)
         self.sig_show_target.connect(self.show_target)
         self.sig_flash_action.connect(self.flash_action)
+        self.sig_confirmation_request.connect(self.show_confirmation)
+        self.sig_confirmation_clear.connect(self.clear_confirmation)
 
         self._init_window_flags()
         self._update_geometry()
@@ -344,6 +352,20 @@ class HUDOverlayWindow(QMainWindow):
     def set_target_geometry(self, x: int, y: int, width: int, height: int) -> None:
         """Public thread-safe caller for setting frame geometry."""
         self.sig_set_target_rect.emit(x, y, width, height)
+
+    @pyqtSlot(str, int)
+    def show_confirmation(self, description: str, timeout_s: int) -> None:
+        """Shows a physical-confirmation request until the daemon clears it."""
+        self._confirmation = (str(description), int(timeout_s))
+        self.update()
+
+    @pyqtSlot()
+    def clear_confirmation(self) -> None:
+        """Removes the prompt on approval, timeout or interruption."""
+        if getattr(self, "_confirmation", None) is None:
+            return
+        self._confirmation = None
+        self.update()
 
     @pyqtSlot(int, int)
     def show_target(self, x: int, y: int) -> None:
@@ -601,6 +623,56 @@ class HUDOverlayWindow(QMainWindow):
             region = region.united(r)
         return region
 
+    def _draw_confirmation(self, painter: QPainter) -> None:
+        """Draws the physical-confirmation banner on the primary monitor.
+
+        It is deliberately not attached to the target rect: a keyboard action has no
+        rect, and a click target can sit on another monitor. The primary screen is the
+        one place the operator can be expected to look while approving an action.
+        """
+        prompt = getattr(self, "_confirmation", None)
+        if not prompt:
+            return
+        description, timeout_s = prompt
+        label = f"Требуется подтверждение: {description}"
+        hint = (f"Нажмите {config.SENSITIVE_CONFIRMATION_HOTKEY} "
+                f"в течение {timeout_s} с")
+
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        line_h = metrics.height()
+        width = min(self.width() - 40,
+                    max(metrics.horizontalAdvance(label),
+                        metrics.horizontalAdvance(hint)) + 36)
+        if width <= 0 or line_h <= 0:
+            return
+        height = line_h * 2 + 18
+
+        screen = QGuiApplication.primaryScreen()
+        screen_rect = screen.geometry() if screen is not None else self.rect()
+        local = self._global_to_local_rect(screen_rect)
+        rect = QRect(local.center().x() - width // 2, local.top() + 24,
+                     width, height)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(0, 0, 0, 120)))
+        painter.drawRoundedRect(rect.translated(2, 2), 8, 8)
+        painter.setBrush(QBrush(QColor(38, 12, 22, 245)))
+        painter.setPen(QPen(QColor(255, 64, 96, 245), 1.2))
+        painter.drawRoundedRect(rect, 8, 8)
+        painter.setPen(QColor(255, 232, 238, 250))
+        painter.drawText(QRect(rect.left() + 14, rect.top() + 8,
+                               rect.width() - 28, line_h),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         label)
+        painter.setPen(QColor(255, 183, 183, 245))
+        painter.drawText(QRect(rect.left() + 14, rect.top() + 10 + line_h,
+                               rect.width() - 28, line_h),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         hint)
+
     def paintEvent(self, event: QPaintEvent) -> None:
         """Renders glowing HUD border and active target ripple.
 
@@ -617,10 +689,13 @@ class HUDOverlayWindow(QMainWindow):
                 painter, self._global_to_local_rect(self._target_rect), self._state
             )
 
-        # 2. Draw action highlight flashes (Class B and any other action rect)
+        # 2. Physical confirmation request, if one is pending
+        self._draw_confirmation(painter)
+
+        # 3. Draw action highlight flashes (Class B and any other action rect)
         self._draw_action_flashes(painter)
 
-        # 3. Draw predictive ripple target if active
+        # 4. Draw predictive ripple target if active
         if self._ripple_active and self._ripple_pos:
             self._draw_ripple_marker(
                 painter, self._global_to_local_point(self._ripple_pos)

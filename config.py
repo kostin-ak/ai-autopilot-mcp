@@ -243,6 +243,19 @@ CLIPBOARD_TYPING_THRESHOLD: int = 4000
 VK_CONTROL: int = 0x11
 VK_MENU: int = 0x12  # Alt key
 VK_SPACE: int = 0x20
+VK_RETURN: int = 0x0D
+
+# Physical confirmation gate for sensitive applications.
+#
+# A chat message, a payment or a password is committed by an ordinary click or Enter,
+# so a permission inferred from the conversation is not a permission from the operator.
+# The daemon holds the mutating action, shows the request on its HUD, and accepts only
+# a physical Ctrl+Alt+Enter from the low-level keyboard hook. Injected events carry
+# AUTOPILOT_SIGNATURE and are ignored, so the agent cannot confirm its own action.
+# Timeout is a refusal, never an implicit approval.
+SENSITIVE_CONFIRMATION_ENABLED: bool = True
+SENSITIVE_CONFIRMATION_TIMEOUT_S: float = 20.0
+SENSITIVE_CONFIRMATION_HOTKEY: str = "Ctrl+Alt+Enter"
 
 # ---------------------------------------------------------
 # USER_OVERRIDE auto-release
@@ -374,8 +387,9 @@ VKEY_HOLD_SEC: float = 0.06
 HOST_GUARD_ENABLED: bool = True
 
 # Applications in which a neutral action can still commit something: a message, a
-# mail, a payment. In these, nothing is classified as freely repeatable, and Enter
-# is treated as the send action rather than as navigation.
+# mail, a payment, a password. In these, nothing is classified as freely repeatable,
+# Enter is treated as the send action rather than as navigation, and every mutation
+# asks the operator for a separate physical confirmation.
 #
 # This is a starting list, not a settled one. It is matched as a lowercase substring
 # against both the process image name and the window title, so a client that renames
@@ -385,7 +399,9 @@ HOST_GUARD_ENABLED: bool = True
 CRITICAL_APPS: tuple[str, ...] = (
     "telegram", "ayugram", "unigram", "whatsapp", "signal", "discord", "slack",
     "viber", "skype", "teams", "matrix", "element", "thunderbird", "outlook",
-    "thebat", "почта", "телеграм",
+    "thebat", "почта", "телеграм", "mail", "gmail",
+    "password", "парол", "bitwarden", "keepass", "1password", "dashlane",
+    "bank", "банк", "finance", "финанс", "payment", "платеж", "оплат",
 )
 
 # Audit trail.
