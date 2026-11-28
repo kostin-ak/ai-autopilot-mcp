@@ -25,6 +25,11 @@ ADR-0014. Внешние entry points обновлены: OpenCode запуск�
 `src/autopilot/gateway/stdio.py`, автозапуск и `start_daemon.bat` —
 `src/autopilot/daemon/app.py`. Пути токена и trace-лога остались в корне проекта.
 
+Фаза 2 начата с двух инвариантов: `_frame_block` вынесен в
+`src/autopilot/daemon/responses.py`, а физический confirmation gate — в
+`src/autopilot/safety/confirmation.py`. Демон сохранил тонкие делегирующие методы, чтобы
+не менять action handlers и существующие контракты тестов.
+
 ### Дополнение 2026-11-28: пересмотр для полного автопилота
 
 Живой прогон в Paint показал не «недостатки рисовалки», а три общих накладных

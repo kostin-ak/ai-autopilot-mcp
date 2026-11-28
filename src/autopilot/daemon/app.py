@@ -40,6 +40,7 @@ from autopilot import config
 from autopilot.apps import profiles as app_profiles
 from autopilot.browser import targets as browser_targets
 from autopilot.config import AutopilotState
+from autopilot.daemon import responses
 from autopilot.memory import tasks as task_memory
 from autopilot.platform import event_waiter, input_controller, virtual_desktop, vision_engine
 from autopilot.platform.input_controller import (
@@ -62,7 +63,14 @@ from autopilot.platform.uia_client import (
     UIAClient,
 )
 from autopilot.platform.vision_engine import ScreenCaptureError, VisionEngine
-from autopilot.safety import audit, host_guard, risk, session_state, single_instance
+from autopilot.safety import (
+    audit,
+    confirmation,
+    host_guard,
+    risk,
+    session_state,
+    single_instance,
+)
 
 # Must run before logging.basicConfig: StreamHandler captures sys.stderr at
 # construction time, so the encoding has to be correct first.
@@ -1503,80 +1511,21 @@ class AutopilotDaemon:
 
     async def _require_physical_confirmation(self, level: risk.Risk,
                                              description: str) -> dict[str, Any] | None:
-        """Holds a sensitive action until the operator presses Ctrl+Alt+Enter.
+        """Delegate the sensitive-action gate to the safety policy.
 
-        The approval is not inferred from the conversation, from a tool parameter or
-        from the agent's own injected keystrokes. It comes from the low-level keyboard
-        hook, is bound to this one request, and is cleared in ``finally`` so a timeout
-        cannot leave an armed approval for the next action.
-
-        Returns a refusal/interruption envelope when the action must not run, or None
-        when the operator approved it. A timeout is `refused`, not `error`: no action
-        failed, the policy simply did not receive its separate approval.
+        The hook still owns the request and the overlay still owns the prompt; only the
+        decision, audit trail and refusal envelope live in ``safety.confirmation``.
         """
-        if not config.SENSITIVE_CONFIRMATION_ENABLED:
-            return None
-        if not level.critical_app:
-            return None
-
-        timeout_s = max(0.1, float(config.SENSITIVE_CONFIRMATION_TIMEOUT_S))
-        hotkey = config.SENSITIVE_CONFIRMATION_HOTKEY
-        shown = f"{description}; {hotkey}, {timeout_s:g} с"
-        try:
-            request = self.input_ctrl.request_physical_confirmation(shown)
-        except Exception as exc:
-            logger.error("Cannot arm physical confirmation: %s", exc)
-            return {
-                "status": "refused",
-                "guard": "physical_confirmation",
-                "sensitive_app": level.app,
-                "message": (
-                    "Не удалось включить физическое подтверждение; чувствительное "
-                    f"действие не выполнено. Причина: {exc}"
-                ),
-            }
-
-        try:
-            try:
-                self.overlay.sig_confirmation_request.emit(shown, int(timeout_s + 0.999))
-            except Exception as exc:  # presentation must not approve or refuse by itself
-                logger.debug("confirmation prompt failed: %s", exc)
-            self.audit.record(audit.TraceRecord(
-                action="physical_confirmation", kind="request", target=description,
-                level=level.level, status="pending",
-                message=f"ожидается {hotkey} в течение {timeout_s:g} с"))
-
-            approved = await asyncio.to_thread(request.event.wait, timeout_s)
-            state = getattr(self.input_ctrl, "state", None)
-            if approved and state == AutopilotState.USER_OVERRIDE:
-                outcome = "interrupted"
-            else:
-                outcome = "confirmed" if approved else "timeout"
-        finally:
-            self.input_ctrl.cancel_physical_confirmation(request)
-            try:
-                self.overlay.sig_confirmation_clear.emit()
-            except Exception as exc:  # pragma: no cover - presentation must not fail actions
-                logger.debug("confirmation clear failed: %s", exc)
-
-        self.audit.record(audit.TraceRecord(
-            action="physical_confirmation", kind=outcome, target=description,
-            level=level.level, ok=(outcome == "confirmed"), status=outcome))
-        if outcome == "confirmed":
-            return None
-        if outcome == "interrupted":
-            return {"status": "interrupted", "state": AutopilotState.USER_OVERRIDE.value,
-                    "message": pause_message()}
-        return {
-            "status": "refused",
-            "guard": "physical_confirmation",
-            "sensitive_app": level.app,
-            "message": (
-                f"Физическое подтверждение не получено за {timeout_s:g} с. "
-                f"Чувствительное действие не выполнено: нажмите {hotkey}, "
-                "когда демон покажет запрос на HUD, и повторите вызов."
-            ),
-        }
+        return await confirmation.require_physical_confirmation(
+            # Non-sensitive actions may run against a partial daemon in tests; the
+            # policy returns before touching these dependencies when no gate is armed.
+            input_ctrl=getattr(self, "input_ctrl", None),
+            overlay=getattr(self, "overlay", None),
+            trail=self.audit,
+            level=level,
+            description=description,
+            paused_message=pause_message(),
+        )
 
     def _record_trace(self, action: str, params: dict[str, Any],
                       resp: dict[str, Any], elapsed_s: float,
@@ -1995,35 +1944,13 @@ class AutopilotDaemon:
     def _frame_block(self, encoded: str, w: int, h: int, sx: float, sy: float,
                      mon: Any, cursor_abs: tuple[int, int],
                      **extra: Any) -> dict[str, Any]:
-        """The one shape every frame-returning action answers with.
-
-        Four actions each built this dict by hand and they drifted: `take_control` had no
-        `monitor` block, and `keyboard_action` and `scroll_screen` dropped `cursor`,
-        `cursor_desktop`, `scale_x` and `scale_y`. That is not cosmetics. Without the
-        scale a caller cannot convert a frame coordinate into a physical one on its own,
-        and without the cursor it cannot tell whether a keystroke landed where it
-        expected.
-
-        A single builder makes the fields impossible to drop by accident in one action
-        and present in another. `extra` carries the genuinely action-specific parts, such
-        as the coordinates a mouse action was asked to hit.
-        """
-        block: dict[str, Any] = {
-            "screenshot": encoded,
-            "scaled_width": w,
-            "scaled_height": h,
-            "scale_x": sx,
-            "scale_y": sy,
-            "cursor": self._cursor_in_frame(cursor_abs, mon, sx, sy),
-            "cursor_desktop": list(cursor_abs),
-            "monitor": {
-                "index": mon.index,
-                "name": mon.name,
-                "bounds": [mon.left, mon.top, mon.width, mon.height],
-            },
-        }
-        block.update(extra)
-        return block
+        """Build a frame response through the shared response-layer invariant."""
+        return responses.frame_block(
+            encoded, w, h, sx, sy, mon,
+            cursor=self._cursor_in_frame(cursor_abs, mon, sx, sy),
+            cursor_abs=cursor_abs,
+            **extra,
+        )
 
     def _frame_size(self, monitor_index: int | None,
                     image_width: int | None = None) -> tuple[int, int]:
