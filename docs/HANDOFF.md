@@ -49,7 +49,7 @@ MCP (валидация типов, форматирование ответа); 
 | Ветка | `main`, синхронизирована с `origin/main` |
 | Текущий шаг | реструктуризация завершена, тег `v0.2.0-beta` запушен |
 | Версия | `0.2.0-beta` |
-| Тестов | 904 passed, 1 skipped (детерминированные) + 57 passed, 3 skipped (`-m live`) |
+| Тестов | 905 passed (детерминированные) + 57 passed, 3 skipped (`-m live`) |
 | Инструментов MCP | 42 |
 | `ruff` | чист |
 | `git remote` | `origin` → `kostin-ak/ai-autopilot-mcp`, `main` запушен |
