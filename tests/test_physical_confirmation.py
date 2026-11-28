@@ -156,15 +156,26 @@ class TestConfirmationRequest:
         ctrl = object.__new__(ic.InputController)
         ctrl._confirm_lock = threading.Lock()
         ctrl._confirmation = None
-        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True, True) is False
         request = ctrl.request_physical_confirmation("send")
-        assert ctrl._is_confirmation_key(config.VK_RETURN, False, False, True) is False
-        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, False) is False
-        assert ctrl._is_confirmation_key(config.VK_RETURN, True, True, True) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, False, True, True) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, False, True) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True, False) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, True, True, True, True) is False
         assert request.event.is_set() is False
-        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True) is True
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True, True) is True
         assert request.event.is_set() is True
-        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True) is False
+        assert ctrl._is_confirmation_key(config.VK_RETURN, False, True, True, True) is False
+
+    def test_key_release_does_not_confirm(self):
+        """A key-up while Ctrl/Alt are still tracked is not a deliberate gesture."""
+        ctrl = object.__new__(ic.InputController)
+        ctrl._confirm_lock = threading.Lock()
+        ctrl._confirmation = None
+        request = ctrl.request_physical_confirmation("send")
+        assert ctrl._is_confirmation_key(
+            config.VK_RETURN, False, False, True, True) is False
+        assert request.event.is_set() is False
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Win32 low-level hook")
     def test_hook_consumes_the_combo_without_triggering_user_override(self, monkeypatch):

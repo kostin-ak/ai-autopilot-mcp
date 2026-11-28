@@ -616,10 +616,13 @@ class InputController:
             request.event.set()
         return request
 
-    def _is_confirmation_key(self, vk: int, is_injected: bool,
+    def _is_confirmation_key(self, vk: int, is_injected: bool, is_key_down: bool,
                              ctrl_down: bool, alt_down: bool) -> bool:
         """Pure decision used by the keyboard hook; physical modifiers only."""
-        if is_injected or vk != config.VK_RETURN or not (ctrl_down and alt_down):
+        # Only a fresh press counts. Accepting WM_KEYUP made a release of Return with
+        # Ctrl/Alt still tracked confirm the action without a deliberate gesture.
+        if (not is_key_down or is_injected or vk != config.VK_RETURN
+                or not (ctrl_down and alt_down)):
             return False
         return self._consume_physical_confirmation() is not None
 
@@ -806,7 +809,8 @@ class InputController:
             # Sensitive-action confirmation is checked before the override trigger:
             # consuming it keeps the gesture from also becoming a human interruption.
             if self._is_confirmation_key(
-                    vk, is_injected, self._physical_ctrl_down, self._physical_alt_down):
+                    vk, is_injected, is_key_down,
+                    self._physical_ctrl_down, self._physical_alt_down):
                 logger.info("Physical confirmation accepted for a sensitive action.")
                 self._physical_ctrl_down = False
                 self._physical_alt_down = False
