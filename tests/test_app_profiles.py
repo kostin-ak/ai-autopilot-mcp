@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-import app_profiles
+from autopilot.apps import profiles as app_profiles
 
 
 def test_profile_keys_are_unique_and_lookups_ignore_case():

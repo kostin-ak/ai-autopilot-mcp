@@ -6,11 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-import config
-import host_guard as hg
-import task_memory
-from autopilot_daemon import AutopilotDaemon
-from uia_client import ActionResult, NodeSnapshot, Snapshot
+from autopilot import config
+from autopilot.daemon import app as daemon
+from autopilot.daemon.app import AutopilotDaemon
+from autopilot.memory import tasks as task_memory
+from autopilot.platform.uia_client import ActionResult, NodeSnapshot, Snapshot
+from autopilot.safety import host_guard as hg
 
 
 class RecordingAudit:
@@ -255,10 +256,9 @@ class TestMemoryDrivenAction:
 
 
 def test_task_memory_tools_are_registered_and_read_only():
-    import autopilot_daemon
-    import mcp_server
+    from autopilot.gateway import server as mcp_server
 
     tools = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}
     assert {"remember_task", "recall_task", "forget_task", "list_tasks"} <= tools
     for name in ("remember_task", "recall_task", "forget_task", "list_tasks"):
-        assert name in autopilot_daemon.NON_INPUT_ACTIONS
+        assert name in daemon.NON_INPUT_ACTIONS

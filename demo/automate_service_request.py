@@ -14,9 +14,9 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import mcp_server  # noqa: E402
+from autopilot.gateway import server as mcp_server  # noqa: E402
 
 
 def node_path(snapshot: str, role: str, text: str) -> str:

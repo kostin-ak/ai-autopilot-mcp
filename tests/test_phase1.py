@@ -12,9 +12,9 @@ import sys
 
 import pytest
 
-import config
-import input_controller as ic
-from config import AutopilotState
+from autopilot import config
+from autopilot.config import AutopilotState
+from autopilot.platform import input_controller as ic
 
 
 # --------------------------------------------------------------------------
@@ -379,14 +379,14 @@ class TestTypeTextRouting:
 # --------------------------------------------------------------------------
 class TestMonitorResolution:
     def _engine_with(self, monkeypatch, monitors):
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         eng = VisionEngine()
         monkeypatch.setattr(eng, "list_monitors", lambda: monitors)
         return eng
 
     def _fake_monitors(self):
-        from vision_engine import MonitorInfo
+        from autopilot.platform.vision_engine import MonitorInfo
 
         return [
             MonitorInfo(0, "All Displays", -1920, 0, 4480, 1440, False),
@@ -395,7 +395,7 @@ class TestMonitorResolution:
         ]
 
     def test_out_of_range_raises(self, monkeypatch):
-        from vision_engine import ScreenCaptureError
+        from autopilot.platform.vision_engine import ScreenCaptureError
 
         eng = self._engine_with(monkeypatch, self._fake_monitors())
         with pytest.raises(ScreenCaptureError) as exc:
@@ -404,7 +404,7 @@ class TestMonitorResolution:
         assert "Available indexes: 0, 1, 2" in str(exc.value)
 
     def test_negative_index_raises(self, monkeypatch):
-        from vision_engine import ScreenCaptureError
+        from autopilot.platform.vision_engine import ScreenCaptureError
 
         eng = self._engine_with(monkeypatch, self._fake_monitors())
         with pytest.raises(ScreenCaptureError):
@@ -461,7 +461,7 @@ class TestGateway:
         "Русский \u2713 \u2500".encode(sys.stderr.encoding)  # must not raise
 
     def test_screenshot_tools_publish_no_output_schema(self):
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         by_name = {t.name: t for t in tools}
@@ -476,7 +476,7 @@ class TestGateway:
             assert not schema, f"{name} publishes an output_schema -> frame duplication"
 
     def test_no_structured_content_duplication(self, monkeypatch):
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         fake = base64.b64encode(b"\x9d" * 100_000).decode()
 
@@ -517,7 +517,7 @@ class TestGateway:
         buffer or an OCR page. Those are the most frequently called tools in the
         set, and each was paying for its payload twice.
         """
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         by_name = {t.name: t for t in tools}
@@ -530,7 +530,7 @@ class TestGateway:
 
     def test_short_text_tools_keep_their_schema(self):
         """Short strings stay structured: the rule is payload size, not annotation."""
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         by_name = {t.name: t for t in tools}
@@ -541,7 +541,7 @@ class TestGateway:
         assert schema, "a short string should not lose its output_schema"
 
     def test_text_tool_call_emits_no_structured_content(self, monkeypatch):
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         async def fake_request(action, params):
             return {

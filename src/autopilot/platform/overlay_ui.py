@@ -26,7 +26,7 @@ try:
 except ImportError:  # pragma: no cover - not reachable under PyQt6
     _sip = None
 
-import config
+from autopilot import config
 
 logger = logging.getLogger(__name__)
 

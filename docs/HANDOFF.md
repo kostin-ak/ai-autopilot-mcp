@@ -24,16 +24,16 @@ git log --oneline -20                                       # что делал�
 Запуск демона (WebSocket на `127.0.0.1:8765`, защита от второго экземпляра есть):
 
 ```powershell
-.venv\Scripts\python.exe autopilot_daemon.py
+.venv\Scripts\python.exe src\autopilot\daemon\app.py
 ```
 
-Слои: `mcp_server.py` — инструменты MCP (шлюз, валидация типов, форматирование ответа);
-`autopilot_daemon.py` — демон, диспетчеризация, блокировка ввода, риск, трейс;
-`input_controller.py` — Win32-ввод и хуки; `vision_engine.py` — захват, стабилизация,
-оверлей курсора; `overlay_ui.py` — HUD-рамка и ripple; `event_waiter.py` — ожидание
-по событиям WinEvent; `cursor_composite.py` — настоящий курсор; `risk.py`,
-`host_guard.py`, `session_state.py`, `single_instance.py`, `audit.py` — слой
-безопасности.
+Слои после фазы 1 реструктуризации (ADR-0014): `src/autopilot/gateway/` — инструменты
+MCP (валидация типов, форматирование ответа); `src/autopilot/daemon/` — WebSocket,
+диспетчеризация, блокировка ввода, риск, трейс; `src/autopilot/platform/` — Win32-ввод
+и хуки, захват, стабилизация, оверлей курсора, HUD, WinEvent, настоящий курсор;
+`src/autopilot/safety/` — `risk`, `host_guard`, `session_state`, `single_instance`,
+`audit`; `src/autopilot/browser/` — наблюдение Браузерного режима Б;
+`src/autopilot/memory/` — память задачи.
 
 `mss` импортируется **внутри функций** `vision_engine.py`, поэтому
 `monkeypatch.setattr(vision_engine, "mss", ...)` не сработает — нужна подмена
@@ -42,6 +42,18 @@ git log --oneline -20                                       # что делал�
 ---
 
 ## 2. Текущее состояние
+
+| Показатель | Значение на 2026-11-29 |
+|---|---|
+| Последние коммиты | `a763b8c` browser page context, `58b8385` document-only page elements |
+| Текущий шаг | фаза 1 реструктуризации: код перенесён в `src/autopilot/` |
+| Тестов | 961 passed, 4 skipped |
+| Инструментов MCP | 42 |
+| `ruff` | чист |
+| `git remote` | `origin` → `kostin-ak/ai-autopilot-mcp`, `main` запушен |
+
+Историческая таблица ниже снята до реструктуризации и сохранена как след состояния,
+а не как актуальные цифры.
 
 | Показатель | Значение |
 |---|---|

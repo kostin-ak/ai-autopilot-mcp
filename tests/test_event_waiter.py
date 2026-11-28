@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-import event_waiter as ew
+from autopilot.platform import event_waiter as ew
 
 
 def make_watcher():
@@ -387,7 +387,7 @@ class TestWatcherThread:
         if os.environ.get("AUTOPILOT_NO_LIVE_DESKTOP"):
             pytest.skip("no interactive desktop: a service session delivers no UI events")
 
-        import session_state
+        from autopilot.safety import session_state
 
         if session_state.session_state()["locked"]:
             pytest.skip("workstation locked; the desktop delivers no UI events")

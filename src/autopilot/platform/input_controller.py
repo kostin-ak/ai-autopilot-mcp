@@ -13,8 +13,8 @@ from dataclasses import dataclass
 
 import pyperclip
 
-import config
-from config import AutopilotState
+from autopilot import config
+from autopilot.config import AutopilotState
 
 logger = logging.getLogger(__name__)
 

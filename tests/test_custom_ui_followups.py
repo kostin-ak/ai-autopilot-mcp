@@ -10,10 +10,10 @@ import threading
 import pytest
 from PIL import Image
 
-import config
-import vision_engine
-from input_controller import InputController
-from vision_engine import validate_crop
+from autopilot import config
+from autopilot.platform import vision_engine
+from autopilot.platform.input_controller import InputController
+from autopilot.platform.vision_engine import validate_crop
 
 
 class TestHotkeyPunctuation:

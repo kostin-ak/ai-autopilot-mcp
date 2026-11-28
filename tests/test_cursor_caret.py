@@ -15,8 +15,8 @@ import asyncio
 
 import pytest
 
-import input_controller as ic
-from autopilot_daemon import NON_INPUT_ACTIONS, AutopilotDaemon, _describe_cursor
+from autopilot.daemon.app import NON_INPUT_ACTIONS, AutopilotDaemon, _describe_cursor
+from autopilot.platform import input_controller as ic
 
 pytestmark = pytest.mark.skipif(ic.sys.platform != "win32", reason="Win32 only")
 
@@ -199,7 +199,7 @@ class TestDaemonWiring:
         assert "get_cursor_state" in NON_INPUT_ACTIONS
 
     def test_the_tool_is_registered(self):
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         assert any(t.name == "get_cursor_state" for t in tools)

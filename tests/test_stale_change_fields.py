@@ -12,8 +12,8 @@ import inspect
 
 import pytest
 
-import vision_engine
-from autopilot_daemon import FRAME_CHANGE_ACTIONS, AutopilotDaemon
+from autopilot.daemon.app import FRAME_CHANGE_ACTIONS, AutopilotDaemon
+from autopilot.platform import vision_engine
 
 
 def _engine(**fields):

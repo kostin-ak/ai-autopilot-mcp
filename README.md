@@ -10,13 +10,16 @@
 
 ```text
 ai-autopilot-mcp/
-├── config.py             # Настройки геометрии, таймаутов, портов и Per-Monitor DPI
-├── browser_targets.py    # Адресная строка, вкладки и закладки через UIA, без CDP/BiDi
-├── overlay_ui.py         # Полноэкранный HUD-оверлей PyQt6 (аппаратное скрытие WDA_EXCLUDEFROMCAPTURE)
-├── input_controller.py   # Низкоуровневые хуки Win32 (WH_MOUSE_LL / WH_KEYBOARD_LL), SendInput
-├── vision_engine.py      # Захват mss, координатная сетка (100px/50px), перцептивная стабилизация, pywinauto
-├── autopilot_daemon.py   # Фоновый сервер: qasync (PyQt6 + asyncio WebSocket), трей
-├── mcp_server.py         # MCP-шлюз (MCPServer из mcp 2.x) для подключения к LLM
+├── src/
+│   └── autopilot/
+│       ├── config.py      # Таймауты, порты, риск-маркеры, Per-Monitor DPI
+│       ├── apps/          # Декларативные профили приложений
+│       ├── browser/       # Наблюдение браузера через UIA/MSAA, без CDP/BiDi
+│       ├── daemon/        # WebSocket-демон, диспетчер действий, HUD и трей
+│       ├── gateway/       # MCPServer, транспорт и stdio entry point
+│       ├── memory/        # Именованная память проверенных фактов задачи
+│       ├── platform/      # UIA, Win32-ввод, захват, OCR, оверлей, виртуальные столы
+│       └── safety/        # Host guard, риск, аудит, сессия, single-instance
 ├── pyproject.toml        # Метаданные пакета, закреплённые зависимости, точки запуска
 ├── requirements.txt      # Зависимости Python (дублирует pyproject для pip -r)
 ├── tests/                # Регрессионные тесты чистой логики
@@ -45,8 +48,10 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[win32]"
 ```
 
-Установка даёт две точки запуска вместо обращения к файлам скриптов:
-`.venv\Scripts\autopilot-daemon.exe` и `.venv\Scripts\autopilot-mcp.exe`.
+Установка даёт три точки запуска вместо обращения к файлам скриптов:
+`.venv\Scripts\autopilot-daemon.exe`, `.venv\Scripts\autopilot-mcp.exe` и
+`.venv\Scripts\autopilot-mcp-stdio.exe`. Последняя полезна, когда editable-метаданные
+устарели: `python src/autopilot/gateway/stdio.py` работает напрямую из `src/`.
 
 Зависимости закреплены в `pyproject.toml` с верхними границами: проект работает
 с нативными API Windows и чувствителен к смене мажорных версий SDK. В частности,

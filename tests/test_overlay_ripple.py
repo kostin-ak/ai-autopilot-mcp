@@ -16,8 +16,8 @@ import time
 import pytest
 from PyQt6.QtCore import QPoint, QRect
 
-import config
-import overlay_ui
+from autopilot import config
+from autopilot.platform import overlay_ui
 
 
 @pytest.fixture

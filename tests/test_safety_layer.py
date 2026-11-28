@@ -13,9 +13,9 @@ import json
 
 import pytest
 
-import audit as au
-import host_guard as hg
-import risk as rk
+from autopilot.safety import audit as au
+from autopilot.safety import host_guard as hg
+from autopilot.safety import risk as rk
 
 
 # ----------------------------------------------------------------- risk levels

@@ -1,8 +1,7 @@
-"""Packaging contract: an installed wheel must contain every runtime module.
+"""Packaging contract: runtime code lives under src/ and is discovered as a package.
 
-Editable installs import from the repository root, so a missing ``py-modules``
-entry is invisible to the test suite. The wheel check caught exactly that: the
-first build omitted the safety, event, cursor and virtual-desktop modules.
+The old flat list hid missing modules from the suite; package discovery plus the
+absence of root modules makes the layout itself part of the contract.
 """
 from __future__ import annotations
 
@@ -10,12 +9,11 @@ import tomllib
 from pathlib import Path
 
 
-def test_every_root_runtime_module_is_declared_for_packaging():
+def test_src_layout_is_declared_for_packaging():
     root = Path(__file__).resolve().parents[1]
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    declared = set(config["tool"]["setuptools"]["py-modules"])
-    present = {path.stem for path in root.glob("*.py")}
-    assert declared == present, (
-        f"packaging mismatch: undeclared={sorted(present - declared)}, "
-        f"declared but absent={sorted(declared - present)}"
-    )
+    find = config["tool"]["setuptools"]["packages"]["find"]
+    assert find["where"] == ["src"]
+    assert find["include"] == ["autopilot*"]
+    assert (root / "src" / "autopilot" / "__init__.py").is_file()
+    assert not list(root.glob("*.py")), "runtime modules must live under src/"

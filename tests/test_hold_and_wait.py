@@ -15,10 +15,10 @@ import asyncio
 
 import pytest
 
-import config
-import input_controller as ic
-from autopilot_daemon import AutopilotDaemon
-from config import AutopilotState
+from autopilot import config
+from autopilot.config import AutopilotState
+from autopilot.daemon.app import AutopilotDaemon
+from autopilot.platform import input_controller as ic
 
 pytestmark = pytest.mark.skipif(ic.sys.platform != "win32", reason="Win32 only")
 
@@ -244,7 +244,7 @@ class TestWiring:
         assert '"hold_key"' in src and '"wait"' in src
 
     def test_both_tools_are_registered(self):
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         names = {t.name for t in tools}
@@ -253,6 +253,6 @@ class TestWiring:
     def test_wait_takes_no_input_lock(self):
         """It holds nothing and moves nothing, so serialising it against acting would block
         a no-op behind the most expensive action."""
-        from autopilot_daemon import NON_INPUT_ACTIONS
+        from autopilot.daemon.app import NON_INPUT_ACTIONS
 
         assert "wait" in NON_INPUT_ACTIONS

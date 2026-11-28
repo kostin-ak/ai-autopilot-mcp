@@ -9,6 +9,11 @@ from typing import NamedTuple
 
 logger = logging.getLogger("config")
 
+# Runtime state stays in the repository root under src-layout. Deriving it from
+# __file__.parent would move the session token and trace log into site-packages
+# after installation and break every existing launcher.
+PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
+
 # DPI awareness actually in force, set by set_process_dpi_awareness(). Read it rather
 # than assuming: "we asked for V2" is not the same as "we have V2", and the previous
 # code wrapped the call in contextlib.suppress(Exception), which is how the
@@ -112,7 +117,7 @@ INSTANCE_MUTEX_NAME: str = r"Local\ai_autopilot_daemon"
 # Exit code when another instance already holds it. Distinct from a crash so a launcher
 # script can tell "already running" from "failed to start".
 EXIT_ALREADY_RUNNING: int = 3
-TOKEN_FILE_PATH: Path = Path(__file__).resolve().parent / ".autopilot_token"
+TOKEN_FILE_PATH: Path = PROJECT_ROOT / ".autopilot_token"
 WS_HEARTBEAT_INTERVAL: float = 20.0
 WS_OPEN_TIMEOUT: float = 5.0
 
@@ -411,7 +416,7 @@ CRITICAL_APPS: tuple[str, ...] = (
 # fill waiting to happen. 8 MiB times five generations is roughly half a million
 # records, which is far more than any single investigation needs.
 TRACE_ENABLED: bool = True
-TRACE_PATH: Path = Path(__file__).resolve().parent / "logs" / "autopilot_trace.jsonl"
+TRACE_PATH: Path = PROJECT_ROOT / "logs" / "autopilot_trace.jsonl"
 TRACE_MAX_BYTES: int = 8 * 1024 * 1024
 TRACE_KEEP: int = 5
 

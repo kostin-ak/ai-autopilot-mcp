@@ -11,13 +11,13 @@ import asyncio
 
 import pytest
 
-import risk as rk
-from autopilot_daemon import (
+from autopilot.daemon.app import (
     BATCH_STOP_MODES,
     MAX_BATCH_STEPS,
     NON_INPUT_ACTIONS,
     AutopilotDaemon,
 )
+from autopilot.safety import risk as rk
 
 
 class FakeUIA:

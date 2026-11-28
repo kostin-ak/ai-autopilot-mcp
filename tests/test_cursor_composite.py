@@ -20,9 +20,9 @@ import sys
 import pytest
 from PIL import Image
 
-import config
-import cursor_composite as cc
-from vision_engine import VisionEngine
+from autopilot import config
+from autopilot.platform import cursor_composite as cc
+from autopilot.platform.vision_engine import VisionEngine
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
 

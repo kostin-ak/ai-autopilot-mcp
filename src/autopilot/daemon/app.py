@@ -1,6 +1,10 @@
 """Autopilot Daemon: Combines PyQt6 HUD overlay, low-level hooks, and asyncio WebSocket server."""
 
 import sys
+from pathlib import Path
+
+# Direct execution by path must resolve the package without editable metadata.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 if sys.platform == "win32":
     # Before PyQt6 is imported. Awareness can be set once per process and Qt sets its
@@ -8,7 +12,7 @@ if sys.platform == "win32":
     # chose. The previous code called the V1 API directly here, which permanently blocked
     # the V2 upgrade the documentation promised -- measured 2026-11-06, the later V2 call
     # returned ok=False with GetLastError=5.
-    import config as _dpi_config
+    from autopilot import config as _dpi_config
 
     _dpi_config.set_process_dpi_awareness()
 
@@ -32,21 +36,13 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from websockets.asyncio.server import ServerConnection
 
-import app_profiles
-import audit
-import browser_targets
-import config
-import event_waiter
-import host_guard
-import input_controller
-import risk
-import session_state
-import single_instance
-import task_memory
-import virtual_desktop
-import vision_engine
-from config import AutopilotState
-from input_controller import (
+from autopilot import config
+from autopilot.apps import profiles as app_profiles
+from autopilot.browser import targets as browser_targets
+from autopilot.config import AutopilotState
+from autopilot.memory import tasks as task_memory
+from autopilot.platform import event_waiter, input_controller, virtual_desktop, vision_engine
+from autopilot.platform.input_controller import (
     CLICK_MODIFIERS,
     MOUSE_BUTTONS,
     MOUSE_SUB_ACTIONS,
@@ -55,9 +51,9 @@ from input_controller import (
     InputController,
     InterruptedByUserError,
 )
-from ocr_engine import OcrReader
-from overlay_ui import HUDOverlayWindow
-from uia_client import (
+from autopilot.platform.ocr_engine import OcrReader
+from autopilot.platform.overlay_ui import HUDOverlayWindow
+from autopilot.platform.uia_client import (
     ACTIONABLE_PATTERNS,
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_NODES,
@@ -65,7 +61,8 @@ from uia_client import (
     TERMINAL_BUFFER_ROWS,
     UIAClient,
 )
-from vision_engine import ScreenCaptureError, VisionEngine
+from autopilot.platform.vision_engine import ScreenCaptureError, VisionEngine
+from autopilot.safety import audit, host_guard, risk, session_state, single_instance
 
 # Must run before logging.basicConfig: StreamHandler captures sys.stderr at
 # construction time, so the encoding has to be correct first.

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-import config
-from vision_engine import VisionEngine, resolve_image_width
+from autopilot import config
+from autopilot.platform.vision_engine import VisionEngine, resolve_image_width
 
 
 class TestResolve:
@@ -59,7 +59,7 @@ class TestCaptureHonoursIt:
 
 class TestBoundsCheckAgrees:
     def _daemon(self):
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
 
         d = AutopilotDaemon.__new__(AutopilotDaemon)
 

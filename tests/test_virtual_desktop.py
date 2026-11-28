@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-import virtual_desktop as vd
+from autopilot.platform import virtual_desktop as vd
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
 
@@ -157,7 +157,7 @@ class TestSerializationCarriesTheField:
     def _daemon_with_windows(self, windows):
         import asyncio
 
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
 
         d = AutopilotDaemon.__new__(AutopilotDaemon)
         d.vision = type("V", (), {
@@ -225,7 +225,7 @@ class TestTheFieldIsVisible:
         about the text the model actually receives rather than about a helper."""
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         payload = {
             "status": "ok",
@@ -268,7 +268,7 @@ class TestWindowInfoContract:
     """
 
     def test_window_info_accepts_the_attribute(self):
-        from vision_engine import VisionEngine, WindowInfo
+        from autopilot.platform.vision_engine import VisionEngine, WindowInfo
 
         sample = WindowInfo(handle=1, title="x", class_name="C", pid=1, rect=(0, 0, 1, 1),
                             monitor_index=1, on_monitor=True, is_active=False)

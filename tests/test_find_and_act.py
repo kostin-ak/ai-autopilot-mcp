@@ -11,15 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 
-import config
-import host_guard as hg
-from autopilot_daemon import (
+from autopilot import config
+from autopilot.daemon import app as daemon
+from autopilot.daemon.app import (
     AutopilotDaemon,
     describe_find_change,
     is_stale_path_response,
     summarize_found_match,
 )
-from uia_client import ActionResult, NodeSnapshot, Snapshot
+from autopilot.platform.uia_client import ActionResult, NodeSnapshot, Snapshot
+from autopilot.safety import host_guard as hg
 
 
 class RecordingAudit:
@@ -231,8 +232,8 @@ class TestFindAndAct:
 
 
 def test_find_and_act_is_registered_and_mutating():
-    import mcp_server
+    from autopilot.gateway import server as mcp_server
 
     tools = {tool.name: tool for tool in asyncio.run(mcp_server.mcp.list_tools())}
     assert "find_and_act" in tools
-    assert "find_and_act" not in __import__("autopilot_daemon").NON_INPUT_ACTIONS
+    assert "find_and_act" not in daemon.NON_INPUT_ACTIONS

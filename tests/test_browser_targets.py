@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import browser_targets
+from autopilot.browser import targets as browser_targets
 
 
 def node(path, role, *, automation_id="", text="", patterns=(), offscreen=False,

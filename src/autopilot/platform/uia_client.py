@@ -1286,7 +1286,7 @@ class UIAClient:
             # reports Win32 titles, so a title copied out of that list matches
             # nothing here. Fall back instead of reporting failure.
             if needle:
-                from vision_engine import find_hwnd_by_win32_title
+                from autopilot.platform.vision_engine import find_hwnd_by_win32_title
 
                 handle = find_hwnd_by_win32_title(window_title, class_name)
                 if handle:

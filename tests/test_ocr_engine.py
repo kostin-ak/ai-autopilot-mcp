@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-import ocr_engine as oe
+from autopilot.platform import ocr_engine as oe
 
 
 def word(text, x, y, w=40, h=16):

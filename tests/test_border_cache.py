@@ -20,8 +20,8 @@ from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
-import config
-import overlay_ui
+from autopilot import config
+from autopilot.platform import overlay_ui
 
 
 @pytest.fixture(scope="module")

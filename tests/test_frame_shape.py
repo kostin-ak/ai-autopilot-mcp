@@ -16,9 +16,10 @@ import asyncio
 
 import pytest
 
-import config
-from autopilot_daemon import AutopilotDaemon
-from vision_engine import MonitorInfo
+from autopilot import config
+from autopilot.daemon.app import AutopilotDaemon
+from autopilot.platform.vision_engine import MonitorInfo
+from autopilot.safety import risk
 
 # Fields every frame-returning action must carry. Listed once, asserted for all of them.
 REQUIRED = {
@@ -83,8 +84,8 @@ def make_daemon():
     d.audit = type("A", (), {"record": staticmethod(lambda r: None)})()
     d.host_tree = None
     d._update_overlay_target = lambda _i: (0, 0, 1.5, 1.5)
-    d._risk_of = lambda *a, **k: __import__("risk").Risk(
-        level=__import__("risk").REVERSIBLE, reason="test")
+    d._risk_of = lambda *a, **k: risk.Risk(
+        level=risk.REVERSIBLE, reason="test")
     return d
 
 

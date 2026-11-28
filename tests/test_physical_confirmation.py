@@ -13,14 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 
-import config
-import host_guard
-import input_controller as ic
-import risk as rk
-from autopilot_daemon import AutopilotDaemon
-from config import AutopilotState
-from input_controller import ConfirmationRequest
-from uia_client import ActionResult
+from autopilot import config
+from autopilot.config import AutopilotState
+from autopilot.daemon.app import AutopilotDaemon
+from autopilot.platform import input_controller as ic
+from autopilot.platform.input_controller import ConfirmationRequest
+from autopilot.platform.uia_client import ActionResult
+from autopilot.safety import host_guard
+from autopilot.safety import risk as rk
 
 
 class RecordingAudit:

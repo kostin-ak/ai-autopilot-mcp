@@ -19,7 +19,7 @@ from ctypes import wintypes
 
 import pytest
 
-from uia_client import UIAClient
+from autopilot.platform.uia_client import UIAClient
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
 

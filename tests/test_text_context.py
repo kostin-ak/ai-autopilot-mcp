@@ -4,10 +4,10 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import config
-from autopilot_daemon import AutopilotDaemon, distance_to_frame_box
-from ocr_engine import OcrLine, OcrPage, OcrWord
-from uia_client import NodeSnapshot, Snapshot
+from autopilot import config
+from autopilot.daemon.app import AutopilotDaemon, distance_to_frame_box
+from autopilot.platform.ocr_engine import OcrLine, OcrPage, OcrWord
+from autopilot.platform.uia_client import NodeSnapshot, Snapshot
 
 
 def node(path="0.0", *, point=(110, 110), text="", text_source="class"):

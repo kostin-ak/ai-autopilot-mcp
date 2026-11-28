@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import autopilot_daemon as daemon
-from autopilot_daemon import (
+from autopilot.daemon import app as daemon
+from autopilot.daemon.app import (
     AutopilotDaemon,
     descendant_pids,
     node_matches_filters,
@@ -22,7 +22,7 @@ from autopilot_daemon import (
     validate_input_sequence,
     validate_launch_request,
 )
-from mcp_server import _format_image_and_text
+from autopilot.gateway.server import _format_image_and_text
 
 
 def node(**kwargs):

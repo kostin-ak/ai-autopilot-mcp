@@ -15,8 +15,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
-import config
-import cursor_composite
+from autopilot import config
+from autopilot.platform import cursor_composite
 
 logger = logging.getLogger(__name__)
 

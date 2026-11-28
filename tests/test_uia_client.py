@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-import uia_client as uc
+from autopilot.platform import uia_client as uc
 
 
 # --------------------------------------------------------------------- fakes

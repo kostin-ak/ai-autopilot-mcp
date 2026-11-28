@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-import overlay_ui
+from autopilot.platform import overlay_ui
 
 
 class FakeSignal:

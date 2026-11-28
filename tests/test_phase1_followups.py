@@ -6,9 +6,9 @@ sits to the left of the primary, so the virtual desktop origin is (-1920, 0).
 
 import pytest
 
-import autopilot_daemon as daemon
-import config
-from vision_engine import MonitorInfo
+from autopilot import config
+from autopilot.daemon import app as daemon
+from autopilot.platform.vision_engine import MonitorInfo
 
 PRIMARY = MonitorInfo(1, "Display 1", 0, 0, 2560, 1440, True)
 SECONDARY = MonitorInfo(2, "Display 2", -1920, 351, 1920, 1080, False)
@@ -39,7 +39,7 @@ class TestOverlayCoordinates:
     def test_primary_frame(self):
         from PyQt6.QtCore import QRect
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(-1920, 0)
         local = HUDOverlayWindow._global_to_local_rect(stub, QRect(0, 0, 2560, 1440))
@@ -48,7 +48,7 @@ class TestOverlayCoordinates:
     def test_secondary_frame_maps_to_origin(self):
         from PyQt6.QtCore import QRect
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(-1920, 0)
         local = HUDOverlayWindow._global_to_local_rect(stub, QRect(-1920, 351, 1920, 1080))
@@ -57,7 +57,7 @@ class TestOverlayCoordinates:
     def test_virtual_desktop_frame_maps_to_origin(self):
         from PyQt6.QtCore import QRect
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(-1920, 0)
         local = HUDOverlayWindow._global_to_local_rect(stub, QRect(-1920, 0, 4480, 1440))
@@ -66,7 +66,7 @@ class TestOverlayCoordinates:
     def test_ripple_point(self):
         from PyQt6.QtCore import QPoint
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(-1920, 0)
         p = HUDOverlayWindow._global_to_local_point(stub, QPoint(1280, 720))
@@ -76,7 +76,7 @@ class TestOverlayCoordinates:
         """On a single-monitor setup the conversion must be a no-op."""
         from PyQt6.QtCore import QRect
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(0, 0)
         local = HUDOverlayWindow._global_to_local_rect(stub, QRect(0, 0, 2560, 1440))
@@ -86,7 +86,7 @@ class TestOverlayCoordinates:
         """local + origin must reproduce the original global rect for every monitor."""
         from PyQt6.QtCore import QRect
 
-        from overlay_ui import HUDOverlayWindow
+        from autopilot.platform.overlay_ui import HUDOverlayWindow
 
         stub = self._OriginStub(-1920, 0)
         for mon in (PRIMARY, SECONDARY, VIRTUAL):
@@ -201,7 +201,7 @@ class TestGridOcclusion:
     def _gridded(self, base):
         from PIL import Image
 
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         img = Image.new("RGB", (self.WIDTH, self.HEIGHT), base)
         return VisionEngine()._draw_coordinate_grid(img)
@@ -257,13 +257,13 @@ class TestGridOcclusion:
 # --------------------------------------------------------------------------
 class TestMonitorAttribution:
     def test_distance_is_zero_inside(self):
-        from vision_engine import _distance_to_rect
+        from autopilot.platform.vision_engine import _distance_to_rect
 
         assert _distance_to_rect(100, 100, PRIMARY) == 0.0
 
     def test_distance_in_the_gap_below_secondary(self):
         """Secondary covers y in [351, 1431] at x < 0; y=100 there is a gap."""
-        from vision_engine import _distance_to_rect
+        from autopilot.platform.vision_engine import _distance_to_rect
 
         d_secondary = _distance_to_rect(-1000, 100, SECONDARY)
         d_primary = _distance_to_rect(-1000, 100, PRIMARY)
@@ -272,14 +272,14 @@ class TestMonitorAttribution:
         assert d_secondary < d_primary, "secondary is nearer than the primary here"
 
     def test_nearest_monitor_is_chosen_for_a_gap_point(self):
-        from vision_engine import _distance_to_rect
+        from autopilot.platform.vision_engine import _distance_to_rect
 
         candidates = [PRIMARY, SECONDARY]
         nearest = min(candidates, key=lambda m: _distance_to_rect(-1000, 100, m))
         assert nearest is SECONDARY
 
     def test_window_info_can_express_approximate_attribution(self):
-        from vision_engine import WindowInfo
+        from autopilot.platform.vision_engine import WindowInfo
 
         w = WindowInfo(
             handle=1, title="t", rect=(0, 0, 10, 10),
@@ -437,7 +437,7 @@ class TestUiElementFiltering:
         return _Wrapper
 
     def test_element_outside_monitor_is_skipped(self, monkeypatch):
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         eng = VisionEngine()
         monkeypatch.setattr(
@@ -458,7 +458,7 @@ class TestUiElementFiltering:
 
     def test_result_reports_which_window_was_inspected(self, monkeypatch):
         """An empty element list and a mis-resolved window look identical without this."""
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         eng = VisionEngine()
         monkeypatch.setattr(
@@ -479,7 +479,7 @@ class TestUiElementFiltering:
     def test_unresolvable_target_is_an_error_not_an_empty_list(self, monkeypatch):
         """The old code returned ([], 0) here, indistinguishable from a real
         window that simply exposes no controls."""
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         eng = VisionEngine()
         monkeypatch.setattr(
@@ -501,7 +501,7 @@ class TestUiElementFiltering:
         """Dead handle and nothing-matched need different follow-up actions."""
         import ctypes
 
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         eng = VisionEngine()
         monkeypatch.setattr(ctypes.windll.user32, "IsWindow", lambda h: 0)
@@ -558,7 +558,7 @@ class TestWindowResolution:
         ]
 
     def _resolve(self, monkeypatch, wrappers, **kw):
-        from vision_engine import VisionEngine
+        from autopilot.platform.vision_engine import VisionEngine
 
         class _Desktop:
             def __init__(self, backend=None):
@@ -636,7 +636,7 @@ class TestWindowResolution:
         list_windows_and_monitors reports Win32 titles, matching only by UIA Name
         means a title copied out of that list finds nothing.
         """
-        import vision_engine as ve
+        from autopilot.platform import vision_engine as ve
 
         wrappers = self._wrappers()
 
@@ -667,12 +667,12 @@ class TestWindowResolution:
 
     def test_win32_lookup_of_a_nonexistent_title_returns_none(self):
         """Real EnumWindows call; read-only."""
-        from vision_engine import find_hwnd_by_win32_title
+        from autopilot.platform.vision_engine import find_hwnd_by_win32_title
 
         assert find_hwnd_by_win32_title("zzz_definitely_no_such_window_zzz") is None
 
     def test_win32_lookup_rejects_empty_input(self):
-        from vision_engine import find_hwnd_by_win32_title
+        from autopilot.platform.vision_engine import find_hwnd_by_win32_title
 
         assert find_hwnd_by_win32_title("") is None
         assert find_hwnd_by_win32_title("   ") is None
@@ -809,8 +809,8 @@ class TestToolDescriptions:
         """
         import asyncio
 
-        import mcp_server
-        from autopilot_daemon import ELEMENT_ACTIONS
+        from autopilot.daemon.app import ELEMENT_ACTIONS
+        from autopilot.gateway import server as mcp_server
 
         tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
         schema_enum = set(
@@ -825,8 +825,8 @@ class TestToolDescriptions:
     def test_window_verbs_match_the_daemon_dispatch(self):
         import asyncio
 
-        import mcp_server
-        from autopilot_daemon import WINDOW_ACTIONS
+        from autopilot.daemon.app import WINDOW_ACTIONS
+        from autopilot.gateway import server as mcp_server
 
         tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
         schema_enum = set(
@@ -844,8 +844,8 @@ class TestToolDescriptions:
         """
         import asyncio
 
-        import event_waiter
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
+        from autopilot.platform import event_waiter
 
         tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
         prop = tools["wait_for_event"].input_schema["properties"]["condition"]
@@ -863,7 +863,7 @@ class TestToolDescriptions:
     def test_wait_for_event_does_not_take_the_input_lock(self):
         """Waiting touches nothing and holds no input, so serialising it against acting
         would make the cheapest observation in the set wait behind the most expensive."""
-        import autopilot_daemon as daemon
+        from autopilot.daemon import app as daemon
 
         assert "wait_for_event" in daemon.NON_INPUT_ACTIONS
 
@@ -873,8 +873,8 @@ class TestToolDescriptions:
         import asyncio
         import inspect
 
-        import config
-        import mcp_server
+        from autopilot import config
+        from autopilot.gateway import server as mcp_server
 
         src = inspect.getsource(mcp_server.wait_for_event)
         assert "ws_timeout_for_wait" in src, src
@@ -883,7 +883,7 @@ class TestToolDescriptions:
 
     def test_class_b_mutations_are_gated_during_a_pause(self):
         """Both mutating verb sets stay blocked while a human holds the machine."""
-        import autopilot_daemon as daemon
+        from autopilot.daemon import app as daemon
 
         assert "browser_landmarks" in daemon.NON_INPUT_ACTIONS
         assert "browser_page_context" in daemon.NON_INPUT_ACTIONS
@@ -912,7 +912,7 @@ class TestToolDescriptions:
         """
         import asyncio
 
-        from autopilot_daemon import ELEMENT_ACTIONS, WINDOW_ACTIONS, AutopilotDaemon
+        from autopilot.daemon.app import ELEMENT_ACTIONS, WINDOW_ACTIONS, AutopilotDaemon
 
         class FakeUIA:
             def __getattr__(self, _name):
@@ -943,7 +943,7 @@ class TestToolDescriptions:
     def test_every_tool_has_a_non_empty_english_description(self):
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = asyncio.run(mcp_server.mcp.list_tools())
         assert {t.name for t in tools} == self.TOOLS
@@ -960,7 +960,7 @@ class TestToolDescriptions:
         consumes the single cursor and keyboard."""
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = {t.name: (t.description or "") for t in asyncio.run(mcp_server.mcp.list_tools())}
         for name in ("mouse_action", "keyboard_action", "scroll_screen"):
@@ -973,7 +973,7 @@ class TestToolDescriptions:
         would make the model expect clipboard side effects that do not happen."""
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = {t.name: (t.description or "") for t in asyncio.run(mcp_server.mcp.list_tools())}
         desc = tools["keyboard_action"]
@@ -983,7 +983,7 @@ class TestToolDescriptions:
     def test_get_ui_elements_documents_why_a_handle_is_needed(self):
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         tools = {t.name: (t.description or "") for t in asyncio.run(mcp_server.mcp.list_tools())}
         desc = tools["get_ui_elements"]
@@ -994,7 +994,7 @@ class TestToolDescriptions:
     def _desc(self, name):
         import asyncio
 
-        import mcp_server
+        from autopilot.gateway import server as mcp_server
 
         return {
             t.name: (t.description or "")
@@ -1108,7 +1108,7 @@ class TestSessionState:
     closed application or a broken capture."""
 
     def test_returns_documented_keys_and_never_raises(self):
-        import session_state as ss
+        from autopilot.safety import session_state as ss
 
         s = ss.session_state()
         assert set(s) == {"locked", "state", "session_id", "reason"}
@@ -1123,7 +1123,7 @@ class TestSessionState:
         """
         import ctypes
 
-        import session_state as ss
+        from autopilot.safety import session_state as ss
 
         assert ss._WTSINFOEXW.Data.offset == 8
         assert ctypes.sizeof(ss._WTSINFOEXW) >= (
@@ -1131,7 +1131,7 @@ class TestSessionState:
         )
 
     def test_describe_state(self, monkeypatch):
-        import session_state as ss
+        from autopilot.safety import session_state as ss
 
         cases = [
             (True, "active", "ЗАБЛОКИРОВАНА"),
@@ -1153,8 +1153,8 @@ class TestSessionState:
                 assert text == "", f"{locked}/{state} -> {text!r}"
 
     def test_annotation_reaches_ok_responses(self, monkeypatch):
-        import session_state as ss
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
+        from autopilot.safety import session_state as ss
 
         monkeypatch.setattr(
             ss, "session_state",
@@ -1166,8 +1166,8 @@ class TestSessionState:
         assert resp["data"]["x"] == 1, "annotation must not disturb existing data"
 
     def test_annotation_creates_data_for_flat_responses(self, monkeypatch):
-        import session_state as ss
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
+        from autopilot.safety import session_state as ss
 
         monkeypatch.setattr(
             ss, "session_state",
@@ -1178,8 +1178,8 @@ class TestSessionState:
         assert "session_warning" not in resp["data"]
 
     def test_annotation_leaves_errors_alone(self, monkeypatch):
-        import session_state as ss
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
+        from autopilot.safety import session_state as ss
 
         monkeypatch.setattr(
             ss, "session_state",
@@ -1195,8 +1195,8 @@ class TestSessionState:
         The query runs on every successful response, including high-frequency ones
         like get_snapshot, so paying for it twice is a permanent tax for no gain.
         """
-        import session_state as ss
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
+        from autopilot.safety import session_state as ss
 
         calls = []
 
@@ -1211,7 +1211,7 @@ class TestSessionState:
 
     def test_describe_is_pure_and_matches_describe_state(self, monkeypatch):
         """describe() takes the dict; describe_state() stays the zero-arg form."""
-        import session_state as ss
+        from autopilot.safety import session_state as ss
 
         cases = [
             ({"locked": True, "state": "active", "session_id": 1, "reason": ""},
@@ -1241,7 +1241,7 @@ class TestDaemonRequestValidation:
     """
 
     def _stub(self):
-        from autopilot_daemon import AutopilotDaemon
+        from autopilot.daemon.app import AutopilotDaemon
 
         return AutopilotDaemon.__new__(AutopilotDaemon)
 
@@ -1258,7 +1258,7 @@ class TestDaemonRequestValidation:
     def test_refusal_names_every_accepted_sub_action(self):
         import asyncio
 
-        from input_controller import MOUSE_SUB_ACTIONS
+        from autopilot.platform.input_controller import MOUSE_SUB_ACTIONS
 
         stub = self._stub()
         resp = asyncio.run(stub._action_mouse_action({"action": "hover"}))

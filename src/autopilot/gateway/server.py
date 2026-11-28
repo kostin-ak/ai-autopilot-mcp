@@ -16,8 +16,8 @@ import websockets
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ImageContent, TextContent
 
-import browser_targets
-import config
+from autopilot import config
+from autopilot.browser import targets as browser_targets
 
 # Must run before logging.basicConfig: StreamHandler captures sys.stderr at
 # construction time, so the encoding has to be correct first.

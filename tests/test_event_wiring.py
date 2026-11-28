@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import asyncio
 
-import config
-import event_waiter as ew
-from autopilot_daemon import NON_INPUT_ACTIONS, AutopilotDaemon
-from vision_engine import VisionEngine
+from autopilot import config
+from autopilot.daemon.app import NON_INPUT_ACTIONS, AutopilotDaemon
+from autopilot.platform import event_waiter as ew
+from autopilot.platform.vision_engine import VisionEngine
 
 
 # ------------------------------------------------------------------ fixtures
@@ -312,7 +312,7 @@ class TestChangeSignal:
         assert sig["changed"] is None
 
     def test_the_signal_is_attached_to_actions_that_captured_a_frame(self):
-        from autopilot_daemon import FRAME_CHANGE_ACTIONS
+        from autopilot.daemon.app import FRAME_CHANGE_ACTIONS
 
         assert {"mouse_action", "keyboard_action", "scroll_screen"} <= set(
             FRAME_CHANGE_ACTIONS)

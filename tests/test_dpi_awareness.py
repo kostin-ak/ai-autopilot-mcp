@@ -11,7 +11,7 @@ import ctypes
 
 import pytest
 
-import config
+from autopilot import config
 
 
 class FakeUser32:

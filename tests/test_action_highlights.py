@@ -18,10 +18,10 @@ from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
-import config
-import overlay_ui
-from autopilot_daemon import AutopilotDaemon
-from uia_client import UIAClient
+from autopilot import config
+from autopilot.daemon.app import AutopilotDaemon
+from autopilot.platform import overlay_ui
+from autopilot.platform.uia_client import UIAClient
 
 
 @pytest.fixture(scope="module")

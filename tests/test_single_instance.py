@@ -11,8 +11,8 @@ import sys
 import time
 import uuid
 
-import config
-import single_instance as si
+from autopilot import config
+from autopilot.safety import single_instance as si
 
 
 def unique_name():
@@ -95,7 +95,7 @@ class TestAcrossProcesses:
     HOLDER = (
         "import sys, time;"
         "sys.path.insert(0, sys.argv[1]);"
-        "import single_instance as si;"
+        "from autopilot.safety import single_instance as si;"
         "g = si.InstanceGuard(sys.argv[2]);"
         "ok = g.acquire();"
         "print('HELD' if ok else 'REFUSED', flush=True);"
@@ -104,7 +104,7 @@ class TestAcrossProcesses:
 
     def test_a_second_process_is_refused_while_the_first_holds_it(self):
         name = unique_name()
-        repo = str(config.TOKEN_FILE_PATH.parent)
+        repo = str(config.TOKEN_FILE_PATH.parent / "src")
         holder = subprocess.Popen(
             [sys.executable, "-c", self.HOLDER, repo, name],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -135,7 +135,7 @@ class TestAcrossProcesses:
         hooks, so "it crashed and left a lock behind" is a real scenario, and a stale
         lock would block every subsequent start until someone deleted a file by hand."""
         name = unique_name()
-        repo = str(config.TOKEN_FILE_PATH.parent)
+        repo = str(config.TOKEN_FILE_PATH.parent / "src")
         holder = subprocess.Popen(
             [sys.executable, "-c", self.HOLDER, repo, name],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -180,7 +180,7 @@ class TestWiring:
         frame and a set of low-level input hooks -- the exact state the guard prevents."""
         import inspect
 
-        import autopilot_daemon as daemon
+        from autopilot.daemon import app as daemon
 
         src = inspect.getsource(daemon.main)
         assert "InstanceGuard" in src

@@ -57,34 +57,15 @@ dev = [
 ]
 
 [project.scripts]
-autopilot-daemon = "autopilot_daemon:main"
-autopilot-mcp = "mcp_server:main"
+autopilot-daemon = "autopilot.daemon.app:main"
+autopilot-mcp = "autopilot.gateway.server:main"
+autopilot-mcp-stdio = "autopilot.gateway.stdio:main"
 
-[tool.setuptools]
-# Плоская раскладка сохраняется намеренно: переход на src-layout отложен до
-# Фазы 2, когда появится слой UI Automation и число модулей вырастет.
-py-modules = [
-    "app_profiles",
-    "audit",
-    "autopilot_daemon",
-    "browser_targets",
-    "config",
-    "cursor_composite",
-    "event_waiter",
-    "host_guard",
-    "input_controller",
-    "mcp_server",
-    "opencode_mcp_entry",
-    "ocr_engine",
-    "overlay_ui",
-    "risk",
-    "session_state",
-    "single_instance",
-    "task_memory",
-    "uia_client",
-    "virtual_desktop",
-    "vision_engine",
-]
+[tool.setuptools.packages.find]
+# src-layout keeps the repository root free of runtime modules. The package is
+# named explicitly so a stray directory under src cannot enter the wheel.
+where = ["src"]
+include = ["autopilot*"]
 
 [tool.ruff]
 line-length = 100
@@ -100,11 +81,8 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 ignore_missing_imports = true
 
-# Flat layout: modules live in the repo root, so mypy needs the root on its path and
-# explicit bases to map file paths to module names. The excludes stop it from
-# recursing into the virtualenv (PyQt6's own stubs fail parsing under this mypy) and
-# into build artifacts.
-mypy_path = "."
+# src-layout: mypy resolves `autopilot.*` from src rather than the repository root.
+mypy_path = "src"
 explicit_package_bases = true
 # PyQt6 ships .pyi stubs this mypy cannot parse (positional-only marker placement),
 # and following imports into site-packages aborts the whole run before any project
@@ -114,6 +92,7 @@ explicit_package_bases = true
 no_site_packages = true
 exclude = [
     '^\.venv/',
+    '^src/\.venv/',
     '^build/',
     '^dist/',
     '^\.mypy_cache/',
@@ -123,3 +102,4 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
