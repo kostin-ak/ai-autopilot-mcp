@@ -42,6 +42,10 @@ from autopilot.daemon.actions.apps import (
     validate_launch_request,
 )
 from autopilot.daemon.actions.browser import BrowserActionsMixin
+from autopilot.daemon.actions.memory import MemoryActionsMixin
+from autopilot.daemon.actions.terminal import TerminalActionsMixin
+from autopilot.daemon.actions.windows import WINDOW_ACTIONS, WindowsActionsMixin
+from autopilot.daemon.filters import node_matches_filters, normalize_find_filters
 from autopilot.memory import tasks as task_memory
 from autopilot.platform import event_waiter, input_controller, virtual_desktop, vision_engine
 from autopilot.platform.input_controller import (
@@ -60,7 +64,6 @@ from autopilot.platform.uia_client import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_NODES,
     DEFAULT_TIME_BUDGET_S,
-    TERMINAL_BUFFER_ROWS,
     UIAClient,
 )
 from autopilot.platform.vision_engine import ScreenCaptureError, VisionEngine
@@ -87,7 +90,10 @@ logger = logging.getLogger("AutopilotDaemon")
 # autopilot.daemon.actions.apps.
 __all__ = [
     "AutopilotDaemon",
+    "WINDOW_ACTIONS",
     "descendant_pids",
+    "node_matches_filters",
+    "normalize_find_filters",
     "protected_host_names",
     "validate_launch_request",
 ]
@@ -211,24 +217,6 @@ ELEMENT_ACTIONS: dict[str, tuple[Any, tuple[str, ...]]] = {
 }
 
 
-# Window-level Class B verbs: name -> (handler, required params).
-#
-# Separate from ELEMENT_ACTIONS because the target is the window itself, addressed
-# by handle, not a node inside it addressed by snapshot path. WindowPattern and
-# TransformPattern both live on the window's root element.
-WINDOW_ACTIONS: dict[str, tuple[Any, tuple[str, ...]]] = {
-    "close": (lambda uia, h, _pr: uia.close_window(h), ()),
-    "minimize": (lambda uia, h, _pr: uia.set_window_state(h, "minimize"), ()),
-    "maximize": (lambda uia, h, _pr: uia.set_window_state(h, "maximize"), ()),
-    "restore": (lambda uia, h, _pr: uia.set_window_state(h, "normal"), ()),
-    "move": (lambda uia, h, pr: uia.move_window(h, int(pr["x"]), int(pr["y"])),
-             ("x", "y")),
-"resize": (lambda uia, h, pr: uia.resize_window(h, int(pr["width"]),
-                                                     int(pr["height"])),
-               ("width", "height")),
-    "activate": (lambda uia, h, _pr: uia.activate_window(h), ()),
-}
-
 # Batch step kinds. Only Class B verbs are batchable.
 #
 # Class A steps need one input-channel acquisition for the whole batch rather than one
@@ -270,60 +258,6 @@ INPUT_SEQUENCE_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "scroll": ("scroll_screen", ()),
 }
 MAX_INPUT_SEQUENCE_STEPS = 64
-
-
-def normalize_find_filters(params: dict[str, Any]) -> dict[str, Any]:
-    """Validates semantic-search filters without touching UIA.
-
-    An empty filter set is an error rather than a full tree dump: "find" with no
-    criterion has no answer, and returning the first N nodes would look like a
-    match while actually being an arbitrary slice.
-    """
-    filters: dict[str, Any] = {}
-    for key in ("name", "role", "automation_id", "element_class"):
-        value = params.get(key)
-        if value is None:
-            continue
-        if not isinstance(value, str):
-            raise ValueError(f"{key} должен быть строкой")
-        value = value.strip()
-        if value:
-            filters[key] = value
-    if not filters:
-        raise ValueError(
-            "Нет критерия поиска: укажите name, role, automation_id или element_class."
-        )
-    raw_limit = params.get("max_results")
-    limit = 10 if raw_limit is None else int(raw_limit)
-    if not 1 <= limit <= 50:
-        raise ValueError(
-            f"max_results={limit} вне диапазона 1..50."
-        )
-    filters["exact"] = bool(params.get("exact", False))
-    filters["enabled_only"] = bool(params.get("enabled_only", True))
-    filters["max_results"] = limit
-    return filters
-
-
-def node_matches_filters(node: Any, filters: dict[str, Any]) -> bool:
-    """Pure predicate shared by the daemon and its regression tests."""
-    if filters["enabled_only"] and not getattr(node, "enabled", True):
-        return False
-
-    def matches(value: str, query: str | None) -> bool:
-        if query is None:
-            return True
-        a = (value or "").casefold()
-        b = query.casefold()
-        return a == b if filters["exact"] else b in a
-
-    name = getattr(node, "text", "") if getattr(node, "text_source", "") == "name" else ""
-    return (
-        matches(name, filters.get("name"))
-        and matches(getattr(node, "role", ""), filters.get("role"))
-        and matches(getattr(node, "automation_id", ""), filters.get("automation_id"))
-        and matches(getattr(node, "class_name", ""), filters.get("element_class"))
-    )
 
 
 def is_stale_path_response(resp: dict[str, Any]) -> bool:
@@ -507,7 +441,13 @@ def _describe_cursor(shape: dict[str, Any], caret: dict[str, Any]) -> str:
     return text
 
 
-class AutopilotDaemon(AppsActionsMixin, BrowserActionsMixin):
+class AutopilotDaemon(
+    AppsActionsMixin,
+    BrowserActionsMixin,
+    MemoryActionsMixin,
+    TerminalActionsMixin,
+    WindowsActionsMixin,
+):
     """Core daemon managing GUI overlay, input executor, and local WebSocket bridge."""
 
     def __init__(self, app: QApplication) -> None:
@@ -3090,316 +3030,6 @@ class AutopilotDaemon(AppsActionsMixin, BrowserActionsMixin):
             }
         return {"status": "unique", "match": summarize_found_match(matches[0]), **common}
 
-    # ---------------------------------------------------------- named task memory
-    def _task_store(self) -> task_memory.TaskStore:
-        """Lazily creates the store so test doubles need no constructor work."""
-        store = getattr(self, "task_memory", None)
-        if store is None:
-            store = task_memory.TaskStore()
-            self.task_memory = store
-        return store
-
-    @staticmethod
-    def _stored_fact_path(raw: dict[str, Any], landmarks: dict,
-                          previous: task_memory.Task | None) -> str:
-        """Accepts either an explicit path or the name of a remembered landmark."""
-        path = raw.get("path")
-        if path is not None:
-            path = str(path).strip()
-            if path:
-                return path
-        name = raw.get("landmark")
-        if name is not None:
-            key = str(name).casefold()
-            fact = landmarks.get(key) or (previous.landmarks.get(key) if previous else None)
-            if fact is not None:
-                return fact.path
-        raise ValueError("Нужен path или имя уже сохранённого ориентира `landmark`.")
-
-    async def _read_expectation(
-        self, handle: int, path: str, op: str, value: str | None
-    ) -> tuple[bool, str | None]:
-        """Reads a claimed state now; never accepts the caller's word for it."""
-        identity = await asyncio.to_thread(self.uia.node_identity, handle, path)
-        if op == "exists":
-            return identity is not None, "exists" if identity else "absent"
-        if op == "not_exists":
-            return identity is None, "absent" if identity is None else "exists"
-        if identity is None:
-            return False, None
-        text = await asyncio.to_thread(self.uia.read_text_value, handle, path)
-        if text is None:
-            return False, None
-        if op == "equals":
-            return text == value, text
-        return bool(value is not None and value in text), text
-
-    async def _action_remember_task(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Stores verified facts about a target, not screenshots or raw frames.
-
-        Every landmark path must resolve now, and every expectation must be read
-        back now. An unverified claim is an error rather than a fact with a
-        hopeful label, because recall is meant to save a re-read on the next turn.
-        """
-        try:
-            name = task_memory.normalize_name(params.get("name"))
-        except ValueError as exc:
-            return {"status": "error", "message": str(exc)}
-        goal = params.get("goal") or ""
-        if not isinstance(goal, str) or len(goal) > task_memory.MAX_TEXT_CHARS:
-            return {
-                "status": "error",
-                "message": f"goal должен быть строкой до {task_memory.MAX_TEXT_CHARS} символов.",
-            }
-
-        raw_notes = params.get("notes")
-        if raw_notes is None:
-            notes: list[str] = []
-        elif isinstance(raw_notes, list) and all(isinstance(item, str) for item in raw_notes):
-            notes = [item[:task_memory.MAX_TEXT_CHARS] for item in raw_notes]
-        else:
-            return {"status": "error", "message": "notes должен быть списком строк."}
-
-        store = self._task_store()
-        previous = store.get(name)
-        replace = bool(params.get("replace", False))
-        landmarks = {} if replace or previous is None else dict(previous.landmarks)
-        expectations = {} if replace or previous is None else dict(previous.expectations)
-
-        raw_landmarks = params.get("landmarks") or []
-        raw_expectations = params.get("expectations") or []
-        if not isinstance(raw_landmarks, list) or not isinstance(raw_expectations, list):
-            return {"status": "error", "message": "landmarks и expectations должны быть списками."}
-        if len(raw_landmarks) > task_memory.MAX_LANDMARKS_PER_TASK:
-            return {
-                "status": "error",
-                "message": (
-                    f"Слишком много ориентиров: предел "
-                    f"{task_memory.MAX_LANDMARKS_PER_TASK}."
-                ),
-            }
-        if len(raw_expectations) > task_memory.MAX_EXPECTATIONS_PER_TASK:
-            return {
-                "status": "error",
-                "message": (
-                    f"Слишком много ожиданий: предел "
-                    f"{task_memory.MAX_EXPECTATIONS_PER_TASK}."
-                ),
-            }
-
-        handle, how = await self._resolve_target(params)
-        if handle is None:
-            return {"status": "error", "message": how}
-        info = await asyncio.to_thread(self.uia.target_info, handle)
-        window = {
-            "handle": int(handle), "resolution": how,
-            "title": str(info.get("title") or ""),
-            "class_name": str(info.get("class_name") or ""),
-            "pid": info.get("pid"),
-        }
-
-        try:
-            for raw in raw_landmarks:
-                if not isinstance(raw, dict):
-                    raise ValueError("Каждый ориентир должен быть объектом.")
-                fact_name = task_memory.normalize_name(raw.get("name"))
-                path = str(raw.get("path") or "").strip()
-                if not path:
-                    raise ValueError(f"Ориентир {fact_name!r} не указал path.")
-                criteria_raw = raw.get("criteria")
-                if not isinstance(criteria_raw, dict):
-                    raise ValueError(f"Ориентир {fact_name!r} не указал criteria.")
-                normalized = normalize_find_filters(criteria_raw)
-                criteria = {
-                    key: value for key, value in normalized.items()
-                    if key in ("name", "role", "automation_id", "element_class",
-                               "exact", "enabled_only")
-                }
-                identity = await asyncio.to_thread(self.uia.node_identity, handle, path)
-                if identity is None:
-                    raise ValueError(
-                        f"Путь {path!r} ориентира {fact_name!r} не разрешается; "
-                        "несостоявшийся факт сохранять нельзя."
-                    )
-                point = await asyncio.to_thread(self.uia.clickable_point, handle, path)
-                landmarks[fact_name.casefold()] = task_memory.LandmarkFact(
-                    name=fact_name, path=path, criteria=criteria, handle=int(handle),
-                    role=str(identity.get("role") or ""),
-                    text=str(identity.get("name") or ""),
-                    automation_id="", class_name="", patterns=(),
-                    pid=identity.get("pid"), point=point,
-                    verified_at=time.time(),
-                )
-
-            for raw in raw_expectations:
-                if not isinstance(raw, dict):
-                    raise ValueError("Каждое ожидание должно быть объектом.")
-                exp_name = task_memory.normalize_name(raw.get("name"))
-                op = str(raw.get("op") or "exists").casefold()
-                if op not in task_memory.EXPECTATION_OPS:
-                    raise ValueError(
-                        f"Операция {op!r} неизвестна. Допустимо: "
-                        f"{', '.join(sorted(task_memory.EXPECTATION_OPS))}."
-                    )
-                value = raw.get("value")
-                if op in ("equals", "contains"):
-                    if not isinstance(value, str):
-                        raise ValueError(f"Для {op!r} нужна строка value.")
-                    if len(value) > task_memory.MAX_TEXT_CHARS:
-                        raise ValueError("value слишком длинное.")
-                path = self._stored_fact_path(raw, landmarks, previous)
-                holds, observed = await self._read_expectation(handle, path, op, value)
-                if not holds:
-                    raise ValueError(
-                        f"Ожидание {exp_name!r} не подтвердилось: op={op}, "
-                        f"value={value!r}, сейчас {observed!r}."
-                    )
-                expectations[exp_name.casefold()] = task_memory.ExpectationFact(
-                    name=exp_name, path=path, op=op, value=value,
-                    observed=observed, verified_at=time.time(),
-                )
-        except ValueError as exc:
-            return {"status": "error", "message": str(exc)}
-
-        task = task_memory.Task(
-            name=name, goal=goal, window=window,
-            landmarks=landmarks, expectations=expectations,
-            notes=tuple(notes), updated_at=time.time(),
-        )
-        store.put(task)
-        return {
-            "status": "ok",
-            "data": {
-                "message": (
-                    f"Задача {name!r} сохранена: {len(landmarks)} ориентиров, "
-                    f"{len(expectations)} подтверждённых состояний. "
-                    "Скриншоты и сырые кадры не сохраняются."
-                ),
-                "task": task.to_dict(),
-            },
-        }
-
-    async def _action_recall_task(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Returns remembered facts, re-checking them against the live desktop."""
-        name = params.get("name")
-        task = self._task_store().get(name) if isinstance(name, str) else None
-        if task is None:
-            return {
-                "status": "error",
-                "message": f"Задача {name!r} не найдена. Вызовите list_tasks.",
-            }
-        data = task.to_dict()
-        verify = bool(params.get("verify", True))
-        if verify:
-            handle = int((task.window or {}).get("handle", 0))
-            alive = bool(handle and await asyncio.to_thread(self.uia.is_window, handle))
-            if not alive:
-                window_check = {"status": "stale", "message": "Окно больше не существует."}
-            else:
-                info = await asyncio.to_thread(self.uia.target_info, handle)
-                changed = [
-                    field for field in ("title", "class_name", "pid")
-                    if (task.window or {}).get(field) != info.get(field)
-                ]
-                window_check = {
-                    "status": "changed" if changed else "valid",
-                    "changed_fields": changed,
-                    "observed": info,
-                }
-
-            landmark_checks: list[dict[str, Any]] = []
-            for fact in task.landmarks.values():
-                check: dict[str, Any] = {"name": fact.name, "path": fact.path}
-                if not alive:
-                    check["status"] = "unavailable"
-                else:
-                    identity = await asyncio.to_thread(
-                        self.uia.node_identity, handle, fact.path
-                    )
-                    if identity is None:
-                        check["status"] = "stale"
-                    else:
-                        mismatches = []
-                        if str(identity.get("role") or "") != fact.role:
-                            mismatches.append("role")
-                        if str(identity.get("name") or "") != fact.text:
-                            mismatches.append("text")
-                        if identity.get("pid") != fact.pid:
-                            mismatches.append("pid")
-                        point = await asyncio.to_thread(
-                            self.uia.clickable_point, handle, fact.path
-                        )
-                        current_point = list(point) if point else None
-                        stored_point = list(fact.point) if fact.point else None
-                        if current_point != stored_point:
-                            mismatches.append("point")
-                        check["status"] = "drifted" if mismatches else "valid"
-                        check["changed_fields"] = mismatches
-                        check["observed"] = identity
-                landmark_checks.append(check)
-
-            expectation_checks: list[dict[str, Any]] = []
-            for fact in task.expectations.values():
-                if alive:
-                    holds, observed = await self._read_expectation(
-                        handle, fact.path, fact.op, fact.value
-                    )
-                    status = "holds" if holds else "broken"
-                else:
-                    observed, status = None, "unavailable"
-                expectation_checks.append({
-                    "name": fact.name, "path": fact.path, "op": fact.op,
-                    "expected": fact.value, "observed": observed, "status": status,
-                })
-
-            counts: dict[str, int] = {}
-            for item in [*landmark_checks, *expectation_checks]:
-                counts[item["status"]] = counts.get(item["status"], 0) + 1
-            data["verification"] = {
-                "window": window_check,
-                "landmarks": landmark_checks,
-                "expectations": expectation_checks,
-                "counts": counts,
-                "note": (
-                    "stale/drifted/broken означает, что факт пора перечитать: "
-                    "повторите поиск, не используйте сохранённый path вслепую."
-                ),
-            }
-        else:
-            data["verification"] = None
-
-        return {
-            "status": "ok",
-            "data": {
-                "message": (
-                    f"Задача {task.name!r}: {len(task.landmarks)} ориентиров, "
-                    f"{len(task.expectations)} ожиданий. "
-                    + ("Проверено на текущем desktop." if verify
-                       else "Возвращены только сохранённые факты.")
-                ),
-                "task": data,
-            },
-        }
-
-    def _action_forget_task(self, params: dict[str, Any]) -> dict[str, Any]:
-        name = params.get("name")
-        if not isinstance(name, str) or not self._task_store().remove(name):
-            return {
-                "status": "error",
-                "message": f"Задача {name!r} не найдена; удалять нечего.",
-            }
-        return {"status": "ok", "data": {"message": f"Задача {name!r} удалена."}}
-
-    def _action_list_tasks(self) -> dict[str, Any]:
-        tasks = self._task_store().names()
-        return {
-            "status": "ok",
-            "data": {
-                "message": f"В памяти {len(tasks)} задач.",
-                "tasks": tasks,
-            },
-        }
-
     async def _action_resolve_clickable(self, params: dict[str, Any]) -> dict[str, Any]:
         """Resolves one node's precise clickable point, in frame coordinates.
 
@@ -3621,111 +3251,6 @@ class AutopilotDaemon(AppsActionsMixin, BrowserActionsMixin):
                 (bbox["left"], bbox["top"], bbox["width"], bbox["height"]), level, action
             )
 
-    @staticmethod
-    def _action_envelope(handle: int, how: str, res: Any) -> dict[str, Any]:
-        """One response shape for every Class B action.
-
-        Shared between element and window verbs so the two cannot drift in what they
-        report. `verified` is passed through as the tri-state it is: None means the
-        action has no readable state and success is only "the call was accepted",
-        which the gateway renders as a distinctly weaker claim.
-        """
-        return {
-            "status": "ok",
-            "data": {
-                "handle": handle,
-                "resolution": how,
-                "action": res.action,
-                "path": res.path,
-                "ok": res.ok,
-                "verified": res.verified,
-                "before": res.before,
-                "after": res.after,
-                "message": res.message,
-            },
-        }
-
-    async def _action_window_action(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Performs one window-level Class B verb and reports whether it verified.
-
-        Same gating as element actions: these change application state, so they take
-        the input lock and stay blocked during USER_OVERRIDE. A human who just took
-        the machine may be arranging those windows.
-
-        Closing and minimizing are the two that matter most for observation: a
-        minimized window captures as a black frame, and a window left open by a
-        failed close usually has a modal on it that the agent has to answer.
-        """
-        handle, how = await self._resolve_target(params)
-        if handle is None:
-            return {"status": "error", "message": how}
-        kind = params.get("action")
-
-        entry = WINDOW_ACTIONS.get(kind)
-        if entry is None:
-            return {
-                "status": "error",
-                "message": f"Неизвестное действие окна {kind!r}. Допустимо: "
-                           f"{', '.join(sorted(WINDOW_ACTIONS))}.",
-            }
-        handler, required = entry
-        missing = [name for name in required if params.get(name) is None]
-        if missing:
-            return {
-                "status": "error",
-                "message": f"Для действия {kind!r} требуются параметры: "
-                           f"{', '.join(missing)}.",
-            }
-
-        info = await asyncio.to_thread(self._safe_target_info, handle)
-        pid = info.get("pid") or await asyncio.to_thread(host_guard.pid_of_window,
-                                                          handle)
-        app = self._app_context(pid, handle)
-        # The window title stands in for a control name: these verbs act on the
-        # window itself, so the title is the only semantics the target carries.
-        level = self._risk_of("element", verb=str(kind),
-                              control_name=str(info.get("title", "")), app=app)
-
-        refusal = self._host_refusal(pid, bool(params.get("allow_host_input")),
-                                     f"окно {handle} {info.get('title', '')!r}",
-                                     "window_action")
-        if refusal is not None:
-            refusal["_risk"] = level
-            return refusal
-
-        if params.get("dry_run"):
-            return {
-                "status": "ok",
-                "dry_run": True,
-                "_risk": level,
-                "data": {
-                    "handle": handle, "resolution": how, "path": f"window:{handle}",
-                    "resolved_name": str(info.get("title", "")),
-                    "resolved_pid": pid, "app": app,
-                    "risk_level": level.level, "risk_reason": level.reason,
-                    "batchable": level.batchable,
-                    "message": (
-                        f"DRY RUN: {kind!r} над окном {info.get('title', '')!r}; "
-                        f"уровень риска {level.level}. Ничего не выполнено."
-                    ),
-                },
-            }
-
-        gate = await self._require_physical_confirmation(
-            level, f"{kind} окна {info.get('title', '')!r} "
-                   f"в приложении {app or '(не определено)'}")
-        if gate is not None:
-            gate["_risk"] = level
-            return gate
-
-        res = await asyncio.to_thread(handler, self.uia, handle, params)
-        await self._flash_window(handle, level.level, str(kind))
-        env = self._action_envelope(handle, how, res)
-        env["_risk"] = level
-        env["data"]["risk_level"] = level.level
-        env["data"]["risk_reason"] = level.reason
-        return env
-
     def _safe_target_info(self, handle: int) -> dict[str, Any]:
         """target_info that degrades to an empty dict instead of raising.
 
@@ -3738,147 +3263,6 @@ class AutopilotDaemon(AppsActionsMixin, BrowserActionsMixin):
         except Exception as exc:
             logger.debug("target_info(%s) failed: %s", handle, exc)
             return {}
-
-    async def _action_read_terminal(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Reads a console buffer through TextPattern and returns a slice of it.
-
-        The whole buffer is reachable in one read -- measured at 9000 rows, about
-        1.1 MB, in 30 ms -- which is far too much to hand back, so a slice is
-        selected here. The default is the tail, because that is where the result of
-        the last command is.
-        """
-        handle, how = await self._resolve_target(params)
-        if handle is None:
-            return {"status": "error", "message": how}
-
-        buf = await asyncio.to_thread(self.uia.read_terminal, handle)
-        if buf.error:
-            return {"status": "error", "message": buf.error}
-
-        lines = buf.lines
-        contains = params.get("contains")
-        matched = None
-        if contains:
-            matched = sum(1 for ln in lines if str(contains) in ln)
-            lines = [ln for ln in lines if str(contains) in ln]
-
-        head = params.get("head")
-        start = params.get("start")
-        count = params.get("count")
-        tail = params.get("tail")
-        if head:
-            selected, mode = lines[: int(head)], "head"
-        elif start is not None or count:
-            s = int(start or 0)
-            n = int(count or 200)
-            selected, mode = lines[s:s + n], "range"
-        else:
-            n = int(tail or 200)
-            selected, mode = lines[-n:] if n else [], "tail"
-
-        warnings: list[str] = []
-        if buf.buffer_full:
-            warnings.append(
-                f"Буфер консоли полон ({TERMINAL_BUFFER_ROWS} строк): самый старый "
-                "вывод уже потерян безвозвратно. Для длинных команд читайте буфер "
-                "по мере поступления, а не один раз в конце."
-            )
-        if matched == 0:
-            warnings.append(
-                f"Строка {contains!r} в буфере не найдена. Это не то же самое, что "
-                "пустой буфер: прочитано строк — "
-                f"{buf.row_count}."
-            )
-
-        return {
-            "status": "ok",
-            "data": {
-                "handle": handle,
-                "resolution": how,
-                "host": buf.host,
-                "row_count": buf.row_count,
-                "char_count": buf.char_count,
-                "buffer_full": buf.buffer_full,
-                "read_ms": round(buf.read_ms, 1),
-                "mode": mode,
-                "selected_count": len(selected),
-                "matched_count": matched,
-                "lines": selected,
-                "warnings": warnings,
-            },
-        }
-
-    async def _action_write_terminal(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Types into a console through posted WM_CHAR. Class B: no cursor.
-
-        Mutating, so it takes the input lock and stays blocked during USER_OVERRIDE.
-        """
-        handle, how = await self._resolve_target(params)
-        if handle is None:
-            return {"status": "error", "message": how}
-        text = params.get("text")
-        if text is None:
-            return {"status": "error", "message": "Не указан text для записи."}
-
-        expect = params.get("expect")
-
-        # Guarded like every other mutation. A terminal owned by the host is the
-        # agent's own tool channel: typing into it does not fail visibly, it changes
-        # what the agent's next command does.
-        pid = await asyncio.to_thread(host_guard.pid_of_window, handle)
-        guard = self._host_refusal(pid, bool(params.get("allow_host_input")),
-                                   f"терминал окна {handle}", "write_terminal")
-        if guard is not None:
-            return guard
-
-        res = await asyncio.to_thread(
-            lambda: self.uia.write_terminal(
-                handle, str(text),
-                enter=bool(params.get("enter", True)),
-                expect=None if expect is None else str(expect),
-                timeout_s=float(params.get("timeout_s") or 3.0),
-            )
-        )
-        # Typing into a terminal can execute a command on Enter; medium is the honest
-        # level, and the window rect is the only target a posted WM_CHAR has.
-        await self._flash_window(handle, "medium", "terminal")
-        return {
-            "status": "ok",
-            "data": {
-                "handle": handle, "resolution": how, "ok": res.ok,
-                "verified": res.verified, "weak_verification": res.weak_verification,
-                "input_hwnd": res.input_hwnd, "posted": res.posted,
-                "chars": res.chars, "host": res.host, "message": res.message,
-                "tail": res.tail,
-            },
-        }
-
-    async def _action_wait_terminal(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Waits for text in a console buffer instead of sleeping a fixed time."""
-        handle, how = await self._resolve_target(params)
-        if handle is None:
-            return {"status": "error", "message": how}
-        expect = params.get("expect")
-        if not expect:
-            return {"status": "error",
-                    "message": "Не указан expect — строка, которую нужно дождаться."}
-
-        res = await asyncio.to_thread(
-            lambda: self.uia.wait_terminal(
-                handle, str(expect),
-                timeout_s=float(params.get("timeout_s") or 30.0),
-                interval_s=float(params.get("interval_s") or 0.25),
-                after_text=params.get("after_text"),
-            )
-        )
-        return {
-            "status": "ok",
-            "data": {
-                "handle": handle, "resolution": how, "found": res.found,
-                "elapsed_s": round(res.elapsed_s, 2), "polls": res.polls,
-                "tail": res.tail, "message": res.message,
-            },
-        }
 
     # --------------------------------------------------------------- OCR path
     async def _ocr_capture(self, params: dict[str, Any]):
