@@ -13,14 +13,17 @@ from types import SimpleNamespace
 import pytest
 
 from autopilot.daemon import app as daemon
+from autopilot.daemon.actions import apps as app_actions
+from autopilot.daemon.actions.apps import (
+    descendant_pids,
+    protected_host_names,
+    validate_launch_request,
+)
 from autopilot.daemon.app import (
     AutopilotDaemon,
-    descendant_pids,
     node_matches_filters,
     normalize_find_filters,
-    protected_host_names,
     validate_input_sequence,
-    validate_launch_request,
 )
 from autopilot.gateway.server import _format_image_and_text
 
@@ -141,7 +144,7 @@ def test_frame_text_reports_crop_scale():
 def test_launch_request_resolves_without_a_shell(tmp_path, monkeypatch):
     exe = tmp_path / "automation_app.exe"
     exe.write_bytes(b"")
-    monkeypatch.setattr(daemon.shutil, "which", lambda value: str(exe))
+    monkeypatch.setattr(app_actions.shutil, "which", lambda value: str(exe))
     prepared, error = validate_launch_request(
         "automation_app", ["--mode", "safe"], 1.5, False, {"notepad.exe"}
     )
@@ -177,7 +180,7 @@ def test_launch_guard_names_only_the_protected_tree():
 def test_launch_request_refuses_a_host_executable(tmp_path, monkeypatch):
     exe = tmp_path / "app.exe"
     exe.write_bytes(b"")
-    monkeypatch.setattr(daemon.shutil, "which", lambda value: str(exe))
+    monkeypatch.setattr(app_actions.shutil, "which", lambda value: str(exe))
     prepared, error = validate_launch_request("app", [], 1, False, {"APP.EXE"})
     assert prepared is None and "запрещён" in error
     prepared, error = validate_launch_request("app", [], 1, True, {"APP.EXE"})
