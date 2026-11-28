@@ -354,6 +354,17 @@ Win32, pid, границы, индекс монитора и признак `on_
 где `ValuePattern` может быть пустым, а текст находится в текстовом диапазоне.
 Чтение адреса ничего не меняет.
 
+### `get_browser_page_context(hwnd=None, window_title=None, class_name=None, max_nodes=None, max_depth=None, time_budget_ms=None, max_elements=None)` -> `str`
+Наблюдательное содержимое текущей страницы из одного ограниченного снимка UIA/MSAA:
+адрес, заголовок выбранной вкладки, узлы `Document`, фокус и до `max_elements`
+пригодных элементов страницы (по умолчанию 25, предел 100). Хром браузера исключается
+по `AutomationId`, поэтому кнопка закрытия вкладки не попадает в список элементов.
+
+Это по-прежнему режим Б: без CDP/BiDi, отладочного порта, перезапуска, закрытия вкладок
+и чтения профиля оператора. UIA/MSAA не сообщает жизненный цикл навигации, поэтому
+`loading` всегда `unknown` — отсутствие сети не выдаётся за готовность страницы.
+Пути относятся к одному снимку и перечитываются перед действием.
+
 ### `resolve_clickable(path, hwnd=None, window_title=None, class_name=None, monitor_index=None)` -> `str`
 Точная точка клика для одного узла снимка. Снимок несёт центр прямоугольника,
 потому что собственный запрос точки у UIA — живой вызов стоимостью 162 мкс на узел
@@ -776,7 +787,8 @@ Low-Level Hooks:
 
 Пауза не является тупиком и для агента: наблюдательные инструменты
 (`get_screen_state`, `list_windows_and_monitors`, `get_ui_elements`,
-`get_snapshot`, `get_browser_landmarks`, `probe_target`, `resolve_clickable`, `read_terminal`,
+`get_snapshot`, `get_browser_landmarks`, `get_browser_page_context`,
+`probe_target`, `resolve_clickable`, `read_terminal`,
 `wait_terminal`, `read_screen_text`, `find_text_on_screen`, `wait_for_text`,
 `get_hud_state`) и три действия над состоянием (`take_control`,
 `release_control`, `reset_user_override`) остаются доступными.

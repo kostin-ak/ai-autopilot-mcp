@@ -233,7 +233,8 @@ Start-Process -FilePath "start_daemon.bat" -WindowStyle Minimized
 
 Пауза не блокирует всё. Всегда доступны наблюдательные инструменты
 (`get_screen_state`, `list_windows_and_monitors`, `get_ui_elements`,
-`get_snapshot`, `get_browser_landmarks`, `probe_target`, `resolve_clickable`, `read_terminal`,
+`get_snapshot`, `get_browser_landmarks`, `get_browser_page_context`,
+`probe_target`, `resolve_clickable`, `read_terminal`,
 `wait_terminal`, `read_screen_text`, `find_text_on_screen`, `wait_for_text`,
 `get_hud_state`) и три действия над состоянием (`take_control`,
 `release_control`, `reset_user_override`).
@@ -296,6 +297,9 @@ Start-Process -FilePath "start_daemon.bat" -WindowStyle Minimized
    вкладки и закладки через UIA/MSAA уже открытого браузера, без CDP/BiDi и
    отладочного порта. Текущая вкладка читается через `SelectionItem`; кнопка закрытия
    вкладки в список вкладок не входит. Пути из ответа передаются в `act_on_element`.
+   `get_browser_page_context` дополняет его содержимым страницы: адрес, заголовок
+   текущей вкладки, фокус и ограниченный список элементов. Хром браузера исключён
+   по AutomationId, состояние загрузки честно сообщается как `unknown`.
 5. `act_on_element` — действие на узел через паттерн UIA, не занимая курсор.
    Это путь Класса B: окно не обязано быть активным или видимым, и человек может
    продолжать работать. Предпочтительнее координатных действий всегда, когда

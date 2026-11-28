@@ -787,7 +787,7 @@ class TestToolDescriptions:
         "keyboard_action", "scroll_screen", "list_windows_and_monitors",
         "get_ui_elements", "reset_user_override", "get_hud_state",
         "probe_target", "get_snapshot", "resolve_clickable", "act_on_element",
-        "window_action", "get_browser_landmarks",
+        "window_action", "get_browser_landmarks", "get_browser_page_context",
         "read_terminal", "write_terminal", "wait_terminal",
         "find_text_on_screen", "read_screen_text", "wait_for_text",
         "wait_for_event", "execute_batch", "get_cursor_state",
@@ -886,6 +886,7 @@ class TestToolDescriptions:
         import autopilot_daemon as daemon
 
         assert "browser_landmarks" in daemon.NON_INPUT_ACTIONS
+        assert "browser_page_context" in daemon.NON_INPUT_ACTIONS
         assert "find_and_act" not in daemon.NON_INPUT_ACTIONS, (
             "search plus a Class B action mutates application state and must stay "
             "blocked while a human has taken over"

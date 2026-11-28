@@ -136,6 +136,7 @@ WS_ACTION_TIMEOUTS: dict[str, float] = {
     # landmark action deliberately pages only far enough for the chrome, but the
     # bound still needs room above one second of per-query cost on a busy page.
     "browser_landmarks": 20.0,
+    "browser_page_context": 20.0,
 }
 
 
@@ -426,7 +427,7 @@ READ_ONLY_ACTIONS: frozenset[str] = frozenset({
     "get_screen_state", "list_windows_and_monitors", "get_ui_elements",
     "get_snapshot", "probe_target", "resolve_clickable", "read_terminal",
     "wait_terminal", "read_screen_text", "find_text_on_screen", "wait_for_text",
-    "get_hud_state", "browser_landmarks",
+    "get_hud_state", "browser_landmarks", "browser_page_context",
 })
 
 

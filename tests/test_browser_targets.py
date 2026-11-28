@@ -30,6 +30,17 @@ def firefox_snapshot():
     ])
 
 
+def page_snapshot():
+    snap = firefox_snapshot()
+    snap.nodes.extend([
+        node("40", "Document", text="Example page", clickable=None),
+        node("40.1", "Hyperlink", text="Docs", clickable=(100, 100)),
+        node("40.2", "Button", text="Send", clickable=(110, 110)),
+        node("40.3", "Edit", text="Search", clickable=(120, 120)),
+    ])
+    return snap
+
+
 class TestBrowserLandmarks:
     def test_firefox_addresses_are_found_by_automation_id(self):
         data = browser_targets.find_browser_landmarks(
@@ -100,4 +111,50 @@ class TestBrowserLandmarks:
         assert "path=30.5.1" in text
         assert "vk.ru/kostin_ak" in text
         assert "path=28.1.1 'First' [ТЕКУЩАЯ]" in text
+        assert "path=28.1.1.0" not in text
+
+
+class TestPageContext:
+    def _landmarks(self, snap):
+        return browser_targets.find_browser_landmarks(
+            snap, selected_reader=lambda path: path == "28.1.5",
+            address_value="example.org/page",
+        )
+
+    def test_chrome_and_tab_close_buttons_are_not_page_elements(self):
+        snap = page_snapshot()
+        data = browser_targets.find_page_context(snap, self._landmarks(snap))
+        paths = [item["path"] for item in data["elements"]]
+        assert paths == ["40.1", "40.2", "40.3"]
+        assert "28.1.1.0" not in paths
+        assert data["url"] == "example.org/page"
+        assert data["page_title"] == "Second"
+        assert data["counts"] == {
+            "documents": 1, "links": 1, "buttons": 1,
+            "edits": 1, "all_actionable": 3,
+        }
+
+    def test_focus_is_reported_and_loading_is_never_guessed(self):
+        snap = page_snapshot()
+        snap.nodes[-1].has_focus = True
+        data = browser_targets.find_page_context(snap, self._landmarks(snap))
+        assert data["focused"]["path"] == "40.3"
+        assert data["loading"] == "unknown"
+        assert any("network idle" in warning for warning in data["warnings"])
+
+    def test_element_limit_is_explicit_not_silent(self):
+        snap = page_snapshot()
+        data = browser_targets.find_page_context(
+            snap, self._landmarks(snap), limit=1)
+        assert len(data["elements"]) == 1
+        assert data["counts"]["all_actionable"] == 3
+        assert any("Показано 1 из 3" in warning for warning in data["warnings"])
+
+    def test_formatter_keeps_action_paths_and_warnings(self):
+        snap = page_snapshot()
+        data = browser_targets.find_page_context(snap, self._landmarks(snap))
+        text = browser_targets.format_browser_page_context(data)
+        assert "path=40.1 [Hyperlink] 'Docs'" in text
+        assert "example.org/page" in text
+        assert "Загрузка: unknown" in text
         assert "path=28.1.1.0" not in text

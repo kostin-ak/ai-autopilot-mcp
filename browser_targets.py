@@ -7,7 +7,24 @@ normal UIA tree; these addresses are only for the browser chrome around it.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
+
+# The browser chrome is excluded from page observations by identity, not by a
+# localized label. A page can contain its own buttons and TabItems; without these
+# roots they would be reported as browser controls, and a close button could be
+# offered as something safe to invoke.
+CHROME_AUTOMATION_IDS = frozenset({
+    "nav-bar", "TabsToolbar", "PersonalToolbar", "tabbrowser-tabs",
+})
+
+# Roles that are useful to an agent without giving it browser chrome controls.
+PAGE_ACTION_ROLES = frozenset({
+    "Hyperlink", "Button", "Edit", "ComboBox", "ListItem", "MenuItem",
+    "RadioButton", "CheckBox",
+})
+
+DEFAULT_PAGE_CONTEXT_LIMIT = 25
 
 
 def _descends(path: str, prefix: str) -> bool:
@@ -27,6 +44,80 @@ def _node_summary(node) -> dict:
         "offscreen": node.offscreen,
         "clickable": list(node.clickable) if node.clickable else None,
         "patterns": list(node.patterns),
+    }
+
+
+def _chrome_paths(snapshot, landmarks: dict) -> tuple[str, ...]:
+    """Snapshot paths for the browser chrome roots we can identify reliably."""
+    paths: list[str] = []
+    for key in ("address_bar", "tab_strip", "bookmarks_toolbar"):
+        summary = landmarks.get(key) or {}
+        if summary.get("path"):
+            paths.append(summary["path"])
+    for node in snapshot.nodes:
+        if getattr(node, "automation_id", "") in CHROME_AUTOMATION_IDS:
+            paths.append(node.path)
+    return tuple(dict.fromkeys(paths))
+
+
+def find_page_context(snapshot, landmarks: dict,
+                      limit: int = DEFAULT_PAGE_CONTEXT_LIMIT) -> dict:
+    """Describes page content from one bounded UIA snapshot, without a protocol.
+
+    UIA/MSAA exposes no navigation lifecycle, so loading is reported as unknown
+    instead of being guessed from a screenshot or from the presence of a Document
+    node. Paths are snapshot-relative and must be re-read before acting.
+    """
+    limit = max(1, int(limit))
+    chrome = _chrome_paths(snapshot, landmarks)
+
+    def is_chrome(path: str) -> bool:
+        return any(_descends(path, root) for root in chrome)
+
+    documents = [
+        _node_summary(node) for node in snapshot.nodes
+        if node.role == "Document" and not is_chrome(node.path)
+    ]
+    content = [node for node in snapshot.nodes if not is_chrome(node.path)]
+    actionable = [
+        node for node in content
+        if node.role in PAGE_ACTION_ROLES
+        and node.text
+        and not getattr(node, "offscreen", False)
+        and getattr(node, "clickable", None)
+    ]
+    counts = Counter(node.role for node in actionable)
+
+    focused_node = next(
+        (node for node in snapshot.nodes if getattr(node, "has_focus", False)), None)
+    selected_tab = landmarks.get("selected_tab") or {}
+    warnings: list[str] = [
+        "UIA/MSAA не сообщает состояние загрузки: network idle не доказан."
+    ]
+    if not documents:
+        warnings.append("Узел Document страницы в этом снимке не найден.")
+    if len(actionable) > limit:
+        warnings.append(
+            f"Показано {limit} из {len(actionable)} доступных элементов страницы.")
+
+    return {
+        "browser": landmarks.get("browser", "unknown"),
+        "url": landmarks.get("address_value"),
+        "page_title": selected_tab.get("text") or (
+            documents[0]["text"] if documents else None),
+        "selected_tab_path": selected_tab.get("path"),
+        "documents": documents,
+        "focused": _node_summary(focused_node) if focused_node is not None else None,
+        "counts": {
+            "documents": len(documents),
+            "links": counts["Hyperlink"],
+            "buttons": counts["Button"],
+            "edits": counts["Edit"] + counts["ComboBox"],
+            "all_actionable": len(actionable),
+        },
+        "elements": [_node_summary(node) for node in actionable[:limit]],
+        "loading": "unknown",
+        "warnings": warnings,
     }
 
 
@@ -133,4 +224,36 @@ def format_browser_landmarks(data: dict) -> str:
         lines.append("Закладки: не найдены в этом снимке (панель может быть скрыта).")
     for warning in data.get("warnings") or []:
         lines.append(f"Внимание: {warning}")
+    return "\n".join(lines)
+
+
+def format_browser_page_context(data: dict) -> str:
+    """Compact text; paths are directly usable with act_on_element in this snapshot."""
+    lines = [
+        f"Браузер: {data.get('browser', 'unknown')}",
+        f"Страница: {data.get('page_title') or '(заголовок не прочитан)'}",
+        f"Адрес: {data.get('url') or '(не прочитан)'}",
+        f"Загрузка: {data.get('loading', 'unknown')}",
+    ]
+    counts = data.get("counts") or {}
+    lines.append(
+        f"Документов: {counts.get('documents', 0)}, "
+        f"ссылок: {counts.get('links', 0)}, кнопок: {counts.get('buttons', 0)}, "
+        f"полей: {counts.get('edits', 0)}"
+    )
+    focused = data.get("focused")
+    if focused:
+        lines.append(
+            f"Фокус: path={focused['path']} [{focused['role']}] "
+            f"{focused['text']!r}")
+    lines.append("Элементы страницы:")
+    elements = data.get("elements") or []
+    if not elements:
+        lines.append("  (в этом снимке пригодных элементов нет)")
+    for item in elements:
+        automation_id = f" id={item['automation_id']}" if item["automation_id"] else ""
+        lines.append(
+            f"  path={item['path']} [{item['role']}] {item['text']!r}{automation_id}")
+    for warning in data.get("warnings") or []:
+        lines.append(f"ВНИМАНИЕ: {warning}")
     return "\n".join(lines)

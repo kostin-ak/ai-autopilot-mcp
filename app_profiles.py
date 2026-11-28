@@ -65,7 +65,8 @@ PROFILES: tuple[AppProfile, ...] = (
         class_names=("MozillaWindowClass",),
         title_hints=("mozilla firefox",),
         tree_class="rich",
-        observation_tools=("get_browser_landmarks", "get_snapshot", "get_screen_state"),
+        observation_tools=("get_browser_landmarks", "get_browser_page_context",
+                           "get_snapshot", "get_screen_state"),
         verbs=("act_on_element", "find_element", "execute_batch"),
         landmarks=(
             Landmark("address_bar", "Navigate to a URL", {"automation_id": "urlbar-input"}),
@@ -75,6 +76,7 @@ PROFILES: tuple[AppProfile, ...] = (
         focus_hints=(
             "Prefer UIA patterns; the browser need not be foreground.",
             "Read the selected tab through SelectionItem, not keyboard focus.",
+            "Page context reports UIA elements; loading is unknown without a protocol.",
         ),
         traps=(
             "Do not close tabs: this profile never grants tab-closing permission.",
@@ -89,7 +91,8 @@ PROFILES: tuple[AppProfile, ...] = (
         class_names=("Chrome_WidgetWin_1",),
         title_hints=("google chrome", "microsoft edge", "opera"),
         tree_class="rich",
-        observation_tools=("get_browser_landmarks", "get_snapshot", "get_screen_state"),
+        observation_tools=("get_browser_landmarks", "get_browser_page_context",
+                           "get_snapshot", "get_screen_state"),
         verbs=("act_on_element", "find_element", "execute_batch"),
         landmarks=(
             Landmark("address_bar", "Navigate to a URL",
