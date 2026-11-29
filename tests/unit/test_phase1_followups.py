@@ -149,6 +149,26 @@ class TestEscapeHatch:
     def test_release_control_is_reachable_during_override(self):
         assert "release_control" in daemon.NON_INPUT_ACTIONS
 
+    def test_release_control_hides_the_frame_without_clearing_the_pause(self):
+        """The escape hatch may hide the frame, but it must not turn a physical
+        takeover back into AI_ACTIVE just because the agent called it."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from autopilot.config import AutopilotState
+        from autopilot.daemon.actions.input_actions import InputActionsMixin
+
+        d = object.__new__(InputActionsMixin)
+        d.input_ctrl = SimpleNamespace(
+            state=AutopilotState.USER_OVERRIDE, set_state=lambda _s: None)
+        states = []
+        d.overlay = SimpleNamespace(
+            sig_set_state=SimpleNamespace(emit=states.append))
+        out = asyncio.run(d._action_release_control())
+        assert out["state"] == "USER_OVERRIDE"
+        assert states == ["IDLE"]
+        assert "пауза пользователя сохранена" in out["data"]["message"]
+
     def test_reset_override_is_not_available_to_the_agent_during_override(self):
         """A physical takeover is not a chat-level condition to be negotiated."""
         assert "reset_override" not in daemon.NON_INPUT_ACTIONS

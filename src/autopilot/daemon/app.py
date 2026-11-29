@@ -802,6 +802,12 @@ class AutopilotDaemon(
         if kind == "hotkey":
             return risk.classify_hotkey(verb, app=app,
                                         critical_apps=config.CRITICAL_APPS)
+        if kind == "launch":
+            return risk.classify_launch(verb, app=app,
+                                        critical_apps=config.CRITICAL_APPS)
+        if kind == "terminal":
+            return risk.classify_terminal(verb, app=app,
+                                          critical_apps=config.CRITICAL_APPS)
         return risk.classify_click(app=app, critical_apps=config.CRITICAL_APPS)
 
     def _app_context(self, pid: int | None, hwnd: int | None = None) -> str:

@@ -7,6 +7,7 @@ gone by the time the handler is allowed to mutate anything.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 
 from autopilot import config
 from autopilot.config import AutopilotState
+from autopilot.daemon.actions import apps as app_actions
 from autopilot.daemon.app import AutopilotDaemon
 from autopilot.platform import input_controller as ic
 from autopilot.platform.input_controller import ConfirmationRequest
@@ -90,6 +92,13 @@ class FakeUIA:
         self.calls.append(("invoke", hwnd, path))
         return ActionResult(True, "invoke", path, None,
                             message="Вызов принят. Эффект не проверяем.")
+
+    def write_terminal(self, hwnd, text, **_kwargs):
+        self.calls.append(("write_terminal", hwnd, text))
+        return SimpleNamespace(
+            ok=True, verified=True, weak_verification=False, input_hwnd=hwnd,
+            posted=len(text), chars=len(text), host="conhost",
+            message="ok", tail="")
 
 
 def tree_protecting(*pids):
@@ -399,3 +408,53 @@ class TestDaemonGate:
             description="запуск cmd.exe", paused_message="пауза"))
         assert out["status"] == "refused"
         assert len(ctrl.requests) == 1
+
+    def test_shell_launch_is_gated_before_popen(self, monkeypatch):
+        monkeypatch.setattr(config, "SENSITIVE_CONFIRMATION_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(
+            app_actions, "validate_launch_request",
+            lambda *_args: (("C:\\Windows\\System32\\cmd.exe", [], 0.0), ""))
+        spawned = []
+        monkeypatch.setattr(
+            subprocess, "Popen", lambda *args, **_kwargs: spawned.append(args))
+        ctrl = FakeInput(approve=False)
+        d = make_daemon(input_ctrl=ctrl)
+
+        out = asyncio.run(d._action_launch_app({"path": "cmd.exe"}))
+        assert out["status"] == "refused"
+        assert spawned == [], "a refused launch must not create a process"
+        assert len(ctrl.requests) == 1
+
+    def test_destructive_terminal_command_is_gated_before_typing(self, monkeypatch):
+        monkeypatch.setattr(config, "SENSITIVE_CONFIRMATION_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(host_guard, "pid_of_window", lambda _hwnd: 999)
+        monkeypatch.setattr(host_guard, "window_title", lambda _hwnd: "cmd")
+        uia = FakeUIA(pid=999)
+        ctrl = FakeInput(approve=False)
+        d = make_daemon(input_ctrl=ctrl, uia=uia)
+        d.host_tree.names[999] = "WindowsTerminal.exe"
+
+        out = asyncio.run(d._action_write_terminal({"text": "del secret.txt"}))
+        assert out["status"] == "refused"
+        assert not any(call[0] == "write_terminal" for call in uia.calls)
+        assert len(ctrl.requests) == 1
+
+
+class TestConfirmationTimeoutBudget:
+    """A gate of 20 s inside a 25 s transport deadline used to time out first."""
+
+    def test_confirmable_actions_include_the_gate(self):
+        for action in ("mouse_action", "keyboard_action", "scroll_screen",
+                       "write_terminal", "launch_app"):
+            timeout = config.ws_timeout_for(action)
+            assert timeout >= (config.WS_ACTION_TIMEOUTS.get(action)
+                               or config.WS_DEFAULT_TIMEOUT)
+            assert timeout - config.SENSITIVE_CONFIRMATION_TIMEOUT_S >= 10.0
+
+    def test_multi_step_budget_scales_with_steps(self):
+        assert config.ws_timeout_for_steps("execute_batch", [1] * 4) > \
+            config.ws_timeout_for_steps("execute_batch", [1])
+
+    def test_non_confirmable_actions_keep_their_table_timeout(self):
+        assert config.ws_timeout_for("get_screen_state") == \
+            config.WS_ACTION_TIMEOUTS["get_screen_state"]

@@ -206,6 +206,7 @@ async def execute_batch(
             "class_name": class_name, "stop_on": stop_on,
             "observe_at_end": observe_at_end, "monitor_index": monitor_index,
         },
+        timeout=config.ws_timeout_for_steps("execute_batch", steps),
     )
     if resp.get("status") != "ok":
         return [_text(f"ОШИБКА: {resp.get('message', 'Неизвестная ошибка')}")]
@@ -292,6 +293,7 @@ async def execute_input_sequence(
             "observe_at_end": observe_at_end,
             "image_width": image_width, "crop": crop,
         },
+        timeout=config.ws_timeout_for_steps("execute_input_sequence", steps),
     )
     if resp.get("status") != "ok":
         return [_text(f"ОШИБКА: {resp.get('message', 'Неизвестная ошибка')}")]

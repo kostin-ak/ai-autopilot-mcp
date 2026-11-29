@@ -127,6 +127,15 @@ class AppsActionsMixin:
         if prepared is None:
             return {"status": "error", "message": "Некорректный запрос на запуск."}
         executable, arguments, wait_s = prepared
+        executable_name = Path(executable).name
+        level = self._risk_of("launch", verb=executable_name, app=executable_name)
+        # A shell launcher with caller-supplied arguments is arbitrary code execution.
+        # The gate has to fire before Popen, or the refusal is only a log line.
+        gate = await self._require_physical_confirmation(
+            level, f"запуск {executable_name!r}, аргументов={len(arguments)}")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
 
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
@@ -177,9 +186,10 @@ class AppsActionsMixin:
 
         return {
             "status": "ok",
+            "_risk": level,
             "data": {
                 "message": (
-                    f"Запущено {Path(executable).name} (pid={proc.pid}), "
+                    f"Запущено {executable_name} (pid={proc.pid}), "
                     f"аргументов={len(arguments)}, ожидание={wait_s:g} с."
                 ),
                 "executable": executable,

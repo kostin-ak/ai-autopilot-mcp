@@ -154,10 +154,31 @@ WS_ACTION_TIMEOUTS: dict[str, float] = {
 # Ten seconds is comfortably above one poll interval plus the round trip.
 WS_WAIT_MARGIN_SEC: float = 10.0
 
+# Actions that can block on the operator's physical Ctrl+Alt+Enter. Their transport
+# deadline must include the confirmation window, or the gateway gives up while the
+# daemon is still waiting for the only approval it accepts.
+CONFIRMABLE_ACTIONS: frozenset[str] = frozenset({
+    "mouse_action", "keyboard_action", "scroll_screen", "hold_key",
+    "element_action", "window_action", "write_terminal", "launch_app",
+    "find_and_act", "execute_batch", "execute_input_sequence",
+})
+WS_CONFIRMATION_MARGIN_SEC: float = 10.0
 
-def ws_timeout_for(action: str) -> float:
+
+def ws_timeout_for(action: str, step_count: int = 1) -> float:
     """Resolves the response timeout for a daemon action."""
-    return WS_ACTION_TIMEOUTS.get(action, WS_DEFAULT_TIMEOUT)
+    base = WS_ACTION_TIMEOUTS.get(action, WS_DEFAULT_TIMEOUT)
+    if action not in CONFIRMABLE_ACTIONS:
+        return base
+    confirmations = max(1, int(step_count))
+    return base + confirmations * (
+        SENSITIVE_CONFIRMATION_TIMEOUT_S + WS_CONFIRMATION_MARGIN_SEC)
+
+
+def ws_timeout_for_steps(action: str, steps: object) -> float:
+    """Transport timeout for a multi-step action with one gate per step."""
+    count = len(steps) if isinstance(steps, (list, tuple)) else 1
+    return ws_timeout_for(action, count)
 
 
 def ws_timeout_for_wait(timeout_s: float) -> float:

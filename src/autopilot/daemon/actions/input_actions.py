@@ -322,14 +322,26 @@ class InputActionsMixin:
         }
 
     async def _action_release_control(self) -> dict[str, Any]:
-        """Releases session control back to idle and hides the HUD neon border."""
-        self.input_ctrl.set_state(AutopilotState.IDLE)
+        """Releases session control and hides the HUD neon border.
+
+        During USER_OVERRIDE this only hides the frame. Clearing the input state
+        here would let an agent undo a physical takeover through the escape hatch
+        that exists to hide the overlay; the pause is cleared by the operator's
+        Ctrl+Alt+Space or by the idle timer.
+        """
+        paused = self.input_ctrl.state == AutopilotState.USER_OVERRIDE
+        if not paused:
+            self.input_ctrl.set_state(AutopilotState.IDLE)
         self.overlay.sig_set_state.emit(AutopilotState.IDLE.value)
         return {
             "status": "ok",
             "state": self.input_ctrl.state.value,
             "data": {
-                "message": "Управление освобождено. HUD рамка отключена.",
+                "message": (
+                    "Рамка HUD скрыта; пауза пользователя сохранена."
+                    if paused else
+                    "Управление освобождено. HUD рамка отключена."
+                ),
             },
         }
 

@@ -103,6 +103,14 @@ class TerminalActionsMixin:
         if guard is not None:
             return guard
 
+        app = self._app_context(pid, handle)
+        level = self._risk_of("terminal", verb=str(text), app=app)
+        gate = await self._require_physical_confirmation(
+            level, f"ввод в терминал окна {handle} ({app or '?'})")
+        if gate is not None:
+            gate["_risk"] = level
+            return gate
+
         res = await asyncio.to_thread(
             lambda: self.uia.write_terminal(
                 handle, str(text),
@@ -116,12 +124,14 @@ class TerminalActionsMixin:
         await self._flash_window(handle, "medium", "terminal")
         return {
             "status": "ok",
+            "_risk": level,
             "data": {
                 "handle": handle, "resolution": how, "ok": res.ok,
                 "verified": res.verified, "weak_verification": res.weak_verification,
                 "input_hwnd": res.input_hwnd, "posted": res.posted,
                 "chars": res.chars, "host": res.host, "message": res.message,
                 "tail": res.tail,
+                "app": app, "risk_level": level.level, "risk_reason": level.reason,
             },
         }
 
