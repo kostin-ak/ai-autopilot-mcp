@@ -16,17 +16,18 @@ from autopilot.gateway.tool_types import EVENT_CONDITIONS
 @mcp.tool()
 async def reset_user_override() -> str:
     """
-    Resets USER_OVERRIDE back to IDLE.
+    Returns the session to IDLE when no physical takeover is in force.
 
     Call this only after the user has explicitly agreed in chat to continue. A physical
     mouse movement or keypress puts the daemon into USER_OVERRIDE and aborts the running
-    action; that is the human reclaiming the machine, and it is not a condition to clear
-    automatically.
+    action; that is the human reclaiming the machine. The daemon refuses this tool
+    while USER_OVERRIDE is active: chat agreement is not a substitute for the
+    operator's physical gesture.
 
-    The human can also clear it themselves with Ctrl+Alt+Space.
+    The human clears a pause themselves with Ctrl+Alt+Space, or the idle timer does it.
 
-    Note that release_control already works during USER_OVERRIDE, so this tool is not the
-    only way out of a pause.
+    release_control also works during USER_OVERRIDE, but it only hides the HUD frame;
+    it does not clear the pause.
     """
     resp = await runtime._send_daemon_request("reset_override", {})
     if resp.get("status") == "ok":

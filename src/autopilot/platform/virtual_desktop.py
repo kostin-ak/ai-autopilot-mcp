@@ -23,14 +23,16 @@ import contextlib
 import ctypes
 import logging
 import sys
+import threading
 
 logger = logging.getLogger("virtual_desktop")
 
 CLSID_VIRTUAL_DESKTOP_MANAGER = "{AA509086-5CA9-4C25-8F95-589D3C07B48A}"
 IID_IVIRTUAL_DESKTOP_MANAGER = "{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}"
 
-_manager = None
+_local = threading.local()
 _unavailable = False
+_interface = None
 
 
 def _build_interface():
@@ -61,31 +63,40 @@ def _build_interface():
 
 
 def manager():
-    """The COM manager, created once, or None when it cannot be created."""
-    global _manager, _unavailable
-    if _manager is not None or _unavailable:
-        return _manager
+    """The COM manager for this thread, or None when it cannot be created.
+
+    A COM object created in one apartment cannot be used from another. The daemon
+    calls this from a worker thread pool, so one global manager meant every thread
+    after the first was invoking an STA proxy from the wrong apartment. Each thread
+    gets its own object and its own CoInitialize; the interface *type* is shared
+    because it carries no apartment state.
+    """
+    global _interface, _unavailable
+    if _unavailable:
+        return None
     if sys.platform != "win32":
         _unavailable = True
         return None
+    cached = getattr(_local, "manager", None)
+    if cached is not None:
+        return cached
     try:
         import comtypes
         from comtypes.client import CreateObject
 
-        # Explicit rather than automatic: comtypes initialises COM per thread on first
-        # use, and the daemon calls this from a worker thread pool. Being explicit makes
-        # the apartment choice visible instead of incidental.
         comtypes.CoInitialize()
-        iface = _build_interface()
-        _manager = CreateObject(CLSID_VIRTUAL_DESKTOP_MANAGER, interface=iface)
+        if _interface is None:
+            _interface = _build_interface()
+        _local.manager = CreateObject(
+            CLSID_VIRTUAL_DESKTOP_MANAGER, interface=_interface)
         logger.info("virtual desktop manager available")
+        return _local.manager
     except Exception as exc:
         # Not an error worth warning about: this is optional context, and a machine where
         # it is unavailable is a machine where every caller simply gets None.
         logger.debug("virtual desktop manager unavailable: %s", exc)
         _unavailable = True
-        _manager = None
-    return _manager
+        return None
 
 
 def _is_window(hwnd: int) -> bool:

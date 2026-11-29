@@ -20,7 +20,7 @@
     "desktop-autopilot": {
       "type": "local",
       "command": [
-        "F:\\Files\\project\\mcps\\ai-autopilot-mcp\\.venv\\Scripts\\autopilot-mcp.exe"
+        "C:\\path\\to\\ai-autopilot-mcp\\.venv\\Scripts\\autopilot-mcp.exe"
       ],
       "enabled": true,
 

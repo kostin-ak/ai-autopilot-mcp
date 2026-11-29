@@ -1348,6 +1348,18 @@ class UIAClient:
         return f"0x{exc.hresult & 0xFFFFFFFF:08X}"
 
     @staticmethod
+    def _redact(value: object) -> str:
+        """Describes a value without putting its bytes in a message or trace log.
+
+        A failed set_value used to include both the requested text and what UIA read
+        back. Those messages travel in the response and into
+        logs/autopilot_trace.jsonl, so a mistyped password ended up on disk in
+        plaintext. Length is enough to distinguish "nothing arrived" from "the
+        wrong thing arrived" without making the log a second password store.
+        """
+        return f"<длина={len('' if value is None else str(value))}>"
+
+    @staticmethod
     def _read_back(read, expect, timeout_s: float = 1.5, interval_s: float = 0.03):
         """Polls a read-back until it matches, or the timeout expires.
 
@@ -1462,9 +1474,9 @@ class UIAClient:
                 if time.monotonic() >= deadline:
                     return ActionResult(
                         False, "set_value", path, False, before=before, after=value_now,
-                        message=(f"Значение НЕ подтверждено: ожидалось {text!r}, "
-                                 f"ValuePattern прочитал {value_now!r}, "
-                                 f"TextPattern2 прочитал {text_now!r}.")
+                        message=(f"Значение НЕ подтверждено: записано {self._redact(text)}, "
+                                 f"ValuePattern прочитал {self._redact(value_now)}, "
+                                 f"TextPattern2 прочитал {self._redact(text_now)}.")
                     )
                 time.sleep(0.03)
         after, verified = self._read_back(lambda: pat.CurrentValue,
@@ -1472,8 +1484,8 @@ class UIAClient:
         return ActionResult(
             verified, "set_value", path, verified, before=before, after=after,
             message=("Значение подтверждено перечитыванием." if verified else
-                     f"Значение НЕ подтверждено: ожидалось {text!r}, "
-                     f"прочитано {after!r}."))
+                     f"Значение НЕ подтверждено: записано {self._redact(text)}, "
+                     f"прочитано {self._redact(after)}."))
 
     def toggle(self, hwnd: int, path: str) -> ActionResult:
         """Toggles and confirms the new state."""

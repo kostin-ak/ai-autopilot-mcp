@@ -18,13 +18,9 @@ from autopilot.config import AutopilotState
 
 logger = logging.getLogger(__name__)
 
-# Apply Per-Monitor DPI Awareness before any coordinate calls
-if sys.platform == "win32":
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        with contextlib.suppress(Exception):
-            ctypes.windll.user32.SetProcessDPIAware()
+# DPI awareness is established once by config.set_process_dpi_awareness() at daemon
+# startup, before PyQt6 is imported. Calling the V1 API here at import permanently
+# locked the process out of the V2 context that the coordinate code assumes.
 
 
 class InterruptedByUserError(Exception):

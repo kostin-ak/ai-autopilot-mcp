@@ -25,6 +25,9 @@ async def take_control(
     WDA_EXCLUDEFROMCAPTURE, so it never appears in captured frames. Use get_hud_state
     to verify where it actually landed.
 
+    Not available during USER_OVERRIDE: a physical takeover stays in force until the
+    operator clears it with Ctrl+Alt+Space or the idle timer releases it.
+
     Args:
         monitor_index: 1 = primary monitor, 0 = every display as one virtual desktop,
             None = automatic. An out-of-range index is an error, not a silent fallback,
@@ -48,15 +51,16 @@ async def release_control() -> str:
     """
     Releases desktop control and turns the persistent HUD frame off.
 
-    Always available, including while USER_OVERRIDE is active. Before that was made
-    explicit, a human interruption blocked this call too, so a pause left the neon
-    frame lit with no way out short of reset_user_override or killing the daemon.
+    Always available, including while USER_OVERRIDE is active. During a pause this
+    only hides the neon frame; it does not clear the pause, so the human keeps the
+    machine and the agent stays blocked.
 
     Call it at the end of the whole composite task, not between steps.
     """
     resp = await runtime._send_daemon_request("release_control", {})
     if resp.get("status") == "ok":
-        return "Управление освобождено. Неоновый оверлей выключен."
+        return (resp.get("data", {}).get("message")
+                or "Управление освобождено. Неоновый оверлей выключен.")
     return f"Ошибка при освобождении управления: {resp.get('message', 'Неизвестная ошибка')}"
 
 @mcp.tool()

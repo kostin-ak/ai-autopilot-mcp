@@ -1018,6 +1018,32 @@ class TestPatternActions:
         assert "НЕ подтверждено" in r.message
         assert pat.CurrentValue == "unchanged"
 
+    def test_set_value_failure_does_not_log_the_secret(self):
+        """A failed write used to put the requested text and both read-back
+        values into message, which the daemon writes to the trace file."""
+        pat = FakeValuePattern("unchanged", ignore_writes=True)
+        root = one_element(pat, PATTERN_IDS["Value"])
+        r = FakeClient(root).set_value(1, "0", "hunter2-master-password")
+        assert r.ok is False
+        for secret in ("hunter2-master-password", "unchanged"):
+            assert secret not in r.message
+        assert "<длина=" in r.message
+
+    def test_textpattern2_failure_does_not_log_the_secret(self):
+        pat = FakeValuePattern("unchanged", ignore_writes=True)
+        text2 = FakeTextPattern2(lambda: "unrelated document text")
+        child = FakeElement("target", pattern_objs={
+            PATTERN_IDS["Value"]: pat,
+            PATTERN_IDS["TextPattern2"]: text2,
+        })
+        root = FakeElement("root", children=[child], bounds=(0, 0, 100, 100))
+        r = FakeClient(root).set_value(1, "0", "hunter2-master-password")
+        assert r.ok is False
+        for secret in ("hunter2-master-password", "unchanged",
+                       "unrelated document text"):
+            assert secret not in r.message
+        assert "<длина=" in r.message
+
     def test_invoke_is_reported_as_unverifiable(self):
         """Invoke has no readable state of its own, so ok=True must not be dressed
         up as confirmation."""
