@@ -143,6 +143,47 @@ class TestRiskHotkeys:
         r = rk.classify_hotkey("ctrl+shift+d")
         assert r.level == rk.IRREVERSIBLE
 
+    @pytest.mark.parametrize("hotkey", ["ctrl+v", "right", "alt+f4", "delete", "a"])
+    def test_every_key_in_a_critical_app_needs_confirmation(self, hotkey):
+        """The gate used to fire only for Enter, so pasting a password or closing a
+        password manager went through without the physical gesture."""
+        r = rk.classify_hotkey(hotkey, app="KeePass", critical_apps=("keepass",))
+        assert r.critical_app is True
+        assert rk._ORDER[r.level] >= rk._ORDER[rk.MEDIUM]
+
+    def test_stricter_merges_a_benign_hotkey_with_a_text_write(self):
+        benign = rk.classify_hotkey("right", app="Telegram", critical_apps=("telegram",))
+        write = rk.classify_action("set_value", app="Telegram",
+                                   critical_apps=("telegram",))
+        merged = rk.stricter(benign, write)
+        assert merged.critical_app is True
+        assert merged.level == write.level
+
+
+class TestRiskLaunchAndTerminal:
+    def test_shell_launch_requires_confirmation_without_a_critical_app(self):
+        for path in ("C:\\Windows\\System32\\cmd.exe", "powershell.exe", "pwsh"):
+            r = rk.classify_launch(path)
+            assert r.level == rk.IRREVERSIBLE
+            assert r.confirmation_required is True
+
+    def test_ordinary_launch_stays_medium(self):
+        r = rk.classify_launch("notepad.exe")
+        assert r.level == rk.MEDIUM
+        assert r.confirmation_required is False
+
+    def test_destructive_terminal_command_requires_confirmation(self):
+        for command in ("del /f secrets.txt", "Remove-Item -Recurse C:\\data",
+                        "git push --force", "format-volume"):
+            r = rk.classify_terminal(command)
+            assert r.level == rk.IRREVERSIBLE, command
+            assert r.confirmation_required is True
+
+    def test_benign_terminal_command_is_not_destructive(self):
+        r = rk.classify_terminal("echo hello")
+        assert r.level == rk.MEDIUM
+        assert r.confirmation_required is False
+
 
 class TestRiskClicks:
     def test_a_coordinate_click_is_never_reversible(self):

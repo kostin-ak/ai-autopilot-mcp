@@ -103,6 +103,7 @@ def make_daemon(*, step_results=None, names=None, capture_raises=False,
             # handler does the same, so the batch reads `_risk` and `resolved_name`.
             return {"status": item.get("status", "ok"),
                     "dry_run": True,
+                    "guard": item.get("guard", ""),
                     "_risk": item.get("_risk"),
                     "data": item.get("data", {})}
         state["i"] += 1
@@ -314,12 +315,23 @@ class TestBatchStopping:
             r = rk.Risk(level=level, reason="t")
             assert r.batchable == (level == rk.REVERSIBLE)
 
-    def test_stop_on_failure_alone_does_not_preclassify(self):
-        """With no risk stop there is nothing to gain from the extra path walk, so the
-        level is read off the result instead."""
+    def test_stop_on_failure_still_preclassifies(self):
+        """'failure' is not an opt-out of the risk gate: by the time the result says
+        'irreversible', the step has already run."""
         d = make_daemon(step_results=[ok_envelope("select", "1.0")])
         run(d, {"steps": steps(1), "stop_on": "failure"})
-        assert [c[3] for c in d.calls] == [False], "no dry run when it cannot stop"
+        assert [c[3] for c in d.calls] == [True, False]
+
+    def test_an_irreversible_step_stops_even_with_failure_only(self):
+        d = make_daemon(step_results=[
+            ok_envelope("select", "1.0"),
+            ok_envelope("invoke", "1.1", level=rk.IRREVERSIBLE, name="Отправить"),
+        ])
+        out = run(d, {"steps": steps(2), "stop_on": "failure"})
+        assert out["data"]["stopped_at"] == 1
+        assert out["data"]["executed"] == 1
+        assert [c[3] for c in d.calls] == [True, False, True]
+        assert out["data"]["results"][-1]["status"] == "stopped_before"
 
     def test_a_refused_step_stops_the_batch(self):
         d = make_daemon(step_results=[

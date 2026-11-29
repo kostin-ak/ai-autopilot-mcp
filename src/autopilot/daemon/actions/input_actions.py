@@ -15,7 +15,7 @@ from autopilot.platform.input_controller import (
     SCROLL_DIRECTIONS,
     TEXT_MODES,
 )
-from autopilot.safety import host_guard
+from autopilot.safety import host_guard, risk
 
 # Class A macro steps. This is deliberately not called a "batch": without BlockInput
 # there is no OS-level transaction, only one daemon input lock held for the whole
@@ -90,6 +90,14 @@ def validate_input_sequence(
 
 class InputActionsMixin:
     """Class A actions: they move the real cursor or send real keystrokes."""
+
+    async def _point_context(
+        self, abs_x: int, abs_y: int
+    ) -> tuple[int | None, int | None, str]:
+        """Resolves the window, owning PID and app label at a desktop point."""
+        hwnd = await asyncio.to_thread(host_guard.hwnd_at_point, abs_x, abs_y)
+        pid = await asyncio.to_thread(host_guard.pid_of_window, hwnd) if hwnd else None
+        return hwnd, pid, self._app_context(pid, hwnd)
 
     async def _action_hold_key(self, params: dict[str, Any]) -> dict[str, Any]:
         """Holds a key combination down for a given duration, then releases it.
@@ -366,27 +374,47 @@ class InputActionsMixin:
         left, top, sx, sy = self._update_overlay_target(mon_idx)
         abs_x = left + int(round(x * sx))
         abs_y = top + int(round(y * sy))
+        abs_end_x: int | None = None
+        abs_end_y: int | None = None
+        if sub_action == "drag":
+            abs_end_x = left + int(round(int(params.get("end_x", x)) * sx))
+            abs_end_y = top + int(round(int(params.get("end_y", y)) * sy))
 
         # Guarded before the state change and before the ripple, so a refusal leaves
         # no visible trace on the desktop. Coordinate actions get no override: unlike
         # a window-addressed verb, nothing in the request says what the point will
         # land on, so an "I meant to" from the caller is not evidence.
-        hwnd = await asyncio.to_thread(host_guard.hwnd_at_point, abs_x, abs_y)
-        pid = await asyncio.to_thread(host_guard.pid_of_window, hwnd) if hwnd else None
-        app = self._app_context(pid, hwnd)
+        _hwnd, pid, app = await self._point_context(abs_x, abs_y)
         guard = self._host_refusal(
             pid, False, f"точка ({abs_x}, {abs_y})", "mouse_action")
         if guard is not None:
             return guard
 
-        level = self._risk_of("click", app=app)
+        levels = [self._risk_of("click", app=app)]
+        end_app = ""
+        if sub_action == "drag" and abs_end_x is not None and abs_end_y is not None:
+            # A drag delivers input to both points. Checking only where it starts
+            # allowed a file or text to be dropped into the host chat, a messenger,
+            # or another protected window.
+            _end_hwnd, end_pid, end_app = await self._point_context(abs_end_x, abs_end_y)
+            end_guard = self._host_refusal(
+                end_pid, False, f"конечная точка ({abs_end_x}, {abs_end_y})",
+                "mouse_action")
+            if end_guard is not None:
+                return end_guard
+            levels.append(self._risk_of("click", app=end_app))
+        level = risk.stricter(*levels)
         committing_click = sub_action in (
             "click", "double_click", "right_click", "middle_click",
             "triple_click", "mouse_down", "drag",
         )
         if committing_click:
             gate = await self._require_physical_confirmation(
-                level, f"mouse {sub_action} в ({abs_x}, {abs_y}), приложение {app or '?'}")
+                level,
+                (f"mouse {sub_action} из ({abs_x}, {abs_y}), приложение {app or '?'} "
+                 f"в ({abs_end_x}, {abs_end_y}), приложение {end_app or '?'}"
+                 if sub_action == "drag" else
+                 f"mouse {sub_action} в ({abs_x}, {abs_y}), приложение {app or '?'}"))
             if gate is not None:
                 gate["_risk"] = level
                 return gate
@@ -465,11 +493,9 @@ class InputActionsMixin:
                   else self.input_ctrl.mouse_up)
             await asyncio.to_thread(fn, button)
         elif sub_action == "drag":
-            end_x = int(params.get("end_x", x))
-            end_y = int(params.get("end_y", y))
-            abs_end_x = left + int(round(end_x * sx))
-            abs_end_y = top + int(round(end_y * sy))
-            await asyncio.to_thread(self.input_ctrl.drag, abs_x, abs_y, abs_end_x, abs_end_y)
+            assert abs_end_x is not None and abs_end_y is not None
+            await asyncio.to_thread(
+                self.input_ctrl.drag, abs_x, abs_y, abs_end_x, abs_end_y)
         else:
             # Unreachable while MOUSE_SUB_ACTIONS and this chain agree, which is
             # precisely why it is spelled out: the accepted set is a literal above
@@ -621,13 +647,18 @@ class InputActionsMixin:
                 "window_action(activate), затем повторите действие."
             )
             return guard
+        # A request may carry both. Classifying only the hotkey let a benign
+        # combination such as "right" mask arbitrary text typed into a password
+        # manager, so each payload contributes to one merged classification.
+        levels: list[risk.Risk] = []
         if hotkey:
-            level = self._risk_of("hotkey", verb=str(hotkey), app=app)
-        else:
+            levels.append(self._risk_of("hotkey", verb=str(hotkey), app=app))
+        if text is not None:
             # Typing into a field is a write. Its level cannot come from a control
             # name, because keyboard input names no control -- only the focused
             # application, which is what makes a critical app matter here.
-            level = self._risk_of("element", verb="set_value", app=app)
+            levels.append(self._risk_of("element", verb="set_value", app=app))
+        level = risk.stricter(*levels)
 
         # Tick before any input is sent, for the same reason as in mouse_action.
         since_tick = event_waiter.tick_now()
@@ -746,11 +777,29 @@ class InputActionsMixin:
         # A wheel event goes to whatever is under the cursor, so the guard resolves
         # the point being scrolled over. Without coordinates that is the cursor's
         # current position, which is what will actually receive the event.
-        if x is not None and y is not None:
-            probe_x, probe_y = int(x), int(y)
-            left, top, sx, sy = self._update_overlay_target(mon_idx)
-            probe_x = left + int(round(probe_x * sx))
-            probe_y = top + int(round(probe_y * sy))
+        geometry: tuple[int, int, float, float] | None = None
+        probe_x: int
+        probe_y: int
+        if x is not None or y is not None:
+            if x is None or y is None:
+                return {
+                    "status": "error",
+                    "message": "Указана только одна координата: нужны x и y вместе; "
+                               "прокрутка НЕ выполнена.",
+                }
+            frame_x, frame_y = int(x), int(y)
+            # Without this check the point was scaled and used before the frame
+            # boundary was enforced, so an impossible coordinate could still move
+            # the real cursor to an arbitrary place.
+            rejected = self._reject_out_of_frame(
+                mon_idx, [("Координаты", frame_x, frame_y)],
+                params.get("image_width"))
+            if rejected is not None:
+                return rejected
+            geometry = self._update_overlay_target(mon_idx)
+            left, top, sx, sy = geometry
+            probe_x = left + int(round(frame_x * sx))
+            probe_y = top + int(round(frame_y * sy))
         else:
             probe_x, probe_y = self.input_ctrl.get_cursor_pos()
         guard = self._host_refusal(
@@ -764,8 +813,8 @@ class InputActionsMixin:
 
         self.input_ctrl.set_state(AutopilotState.AI_ACTIVE)
 
-        if x is not None and y is not None:
-            left, top, sx, sy = self._update_overlay_target(mon_idx)
+        if geometry is not None and x is not None and y is not None:
+            left, top, sx, sy = geometry
             abs_x = left + int(round(int(x) * sx))
             abs_y = top + int(round(int(y) * sy))
             await asyncio.to_thread(self.input_ctrl.smooth_move, abs_x, abs_y)

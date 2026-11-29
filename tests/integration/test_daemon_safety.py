@@ -132,7 +132,7 @@ class TestHostRefusal:
 
 
 class TestLearnHostPid:
-    def test_builds_the_tree_once(self, monkeypatch):
+    def test_refreshes_on_every_request(self, monkeypatch):
         calls = []
 
         def fake_build(pid):
@@ -143,8 +143,24 @@ class TestLearnHostPid:
         d = make_daemon(tree=None)
         d._learn_host_pid(500)
         d._learn_host_pid(600)
-        assert calls == [500], "the tree is session state, not a per-call lookup"
-        assert d.host_tree.root_pid == 500
+        assert calls == [500, 600], "a new client PID must replace the old guard"
+        assert d.host_tree.root_pid == 600
+
+    def test_refreshes_children_of_the_same_pid(self, monkeypatch):
+        trees = [tree_protecting(500), tree_protecting(500, 777)]
+        calls = []
+
+        def fake_build(pid):
+            calls.append(pid)
+            return trees[min(len(calls) - 1, len(trees) - 1)]
+
+        monkeypatch.setattr(hg, "build_host_tree", fake_build)
+        d = make_daemon(tree=None)
+        d._learn_host_pid(500)
+        assert d.host_tree.blocks(777) is False
+        d._learn_host_pid(500)
+        assert d.host_tree.blocks(777) is True
+        assert calls == [500, 500]
 
     @pytest.mark.parametrize("bad", [None, "abc", 0, -5, ""])
     def test_ignores_junk_without_arming(self, bad, monkeypatch):

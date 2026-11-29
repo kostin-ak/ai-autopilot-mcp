@@ -63,7 +63,7 @@ async def require_physical_confirmation(
     """
     if not config.SENSITIVE_CONFIRMATION_ENABLED:
         return None
-    if not level.critical_app:
+    if not (level.critical_app or level.confirmation_required):
         return None
 
     timeout_s = max(0.1, float(config.SENSITIVE_CONFIRMATION_TIMEOUT_S))

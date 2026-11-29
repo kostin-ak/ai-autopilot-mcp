@@ -28,6 +28,7 @@ from typing import Any
 
 import qasync
 import websockets
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from websockets.asyncio.server import ServerConnection
@@ -113,6 +114,18 @@ __all__ = [
     "validate_launch_request",
 ]
 
+
+class _StateChangeBridge(QObject):
+    """Carries input-state changes from hook/worker threads onto Qt's main thread.
+
+    The low-level Win32 hook calls `InputController.set_state` on its own thread, and
+    idle resume runs in a thread from `asyncio.to_thread`. QAction, QPixmap and
+    QSystemTrayIcon may only be touched from the thread that owns QApplication, so the
+    callback emits a signal here and Qt queues the actual GUI work.
+    """
+
+    sig_state_changed = pyqtSignal(str)
+
 # Actions that never touch the session input queue. They bypass the input lock
 # and they also stay available while USER_OVERRIDE is active, so the agent can
 # keep observing and -- critically -- can always give control back.
@@ -181,16 +194,12 @@ NON_INPUT_ACTIONS: frozenset[str] = frozenset({
     # a no-op behind the most expensive action, and a caller that wants to let the desktop
     # settle is doing the opposite of contending for the cursor.
     "wait",
-    "reset_override",
     "release_control",
     "hud_state",
-    # Re-acquiring control has to be possible from a pause, or the pause is a dead
-    # end: the agent could observe but never act again without a human telling it to
-    # reset. take_control touches no input queue -- it sets state and captures once --
-    # and the human keeps the interrupt, since the next physical movement pauses it
-    # again immediately. The response says control was re-taken, and the HUD changes
-    # colour, so this is visible rather than silent.
-    "take_control",
+    # take_control and reset_override are deliberately absent: they change the
+    # session state and must not be used by the agent to undo a physical takeover.
+    # The operator clears a pause with Ctrl+Alt+Space, or the idle timer does it;
+    # release_control remains available so the HUD frame can always be hidden.
 })
 
 class AutopilotDaemon(
@@ -220,6 +229,9 @@ class AutopilotDaemon(
         # engine construction does a language lookup not worth repeating per frame.
         self.ocr = OcrReader()
         self.overlay = HUDOverlayWindow()
+        self._init_tray_icon()
+        self._state_bridge = _StateChangeBridge()
+        self._state_bridge.sig_state_changed.connect(self._apply_input_state)
         self.input_ctrl = InputController(on_state_change=self._on_input_state_changed)
 
         # Serializes every action that can touch the input queue. The host is free
@@ -253,8 +265,8 @@ class AutopilotDaemon(
         # the PIDs recorded in PLAN.md were already stale when read back. None
         # means "not yet told", and the guard fails closed on that.
         self.host_tree: host_guard.HostTree | None = None
+        self._host_pid: int | None = None
 
-        self._init_tray_icon()
         self.overlay.show()
 
     def _init_auth_token(self) -> str:
@@ -307,7 +319,18 @@ class AutopilotDaemon(
 
     def _on_input_state_changed(self, new_state: AutopilotState) -> None:
         """Synchronizes GUI overlay and tray icon with input controller state."""
-        self.overlay.sig_set_state.emit(new_state.value)
+        bridge = getattr(self, "_state_bridge", None)
+        if bridge is not None:
+            bridge.sig_state_changed.emit(new_state.value)
+            return
+        # Partial daemons in tests have no Qt bridge; they still need the same state.
+        self._apply_input_state(new_state)
+
+    def _apply_input_state(self, new_state: AutopilotState | str) -> None:
+        """Applies a state change on Qt's main thread."""
+        value = getattr(new_state, "value", new_state)
+        new_state = AutopilotState(value)
+        self.overlay.sig_set_state.emit(value)
 
         status_text = f"Статус: {new_state.value}"
         self.action_status.setText(status_text)
@@ -385,7 +408,7 @@ class AutopilotDaemon(
                 params = payload.get("params", {})
 
                 # Validate session token
-                if token != self.auth_token:
+                if not secrets.compare_digest(str(token), self.auth_token):
                     await websocket.send(
                         json.dumps({
                             "id": req_id,
@@ -696,18 +719,27 @@ class AutopilotDaemon(
         Done here rather than trusting a PID list from the client: the client says
         who it is, the daemon walks the tree itself. A list could be incomplete, and
         an incomplete list is a guard with holes that looks like a guard.
+
+        The tree is rebuilt on every request, not frozen at the first one. A client
+        restart changes the root PID, and applications launched later -- including
+        children spawned by the agent -- change the protected set and the process
+        names needed to recognise critical applications.
         """
-        if self.host_tree is not None:
-            return
         try:
             pid = int(pid)
         except (TypeError, ValueError):
             return
         if pid <= 0:
             return
+        previous = self.host_tree
         self.host_tree = host_guard.build_host_tree(pid)
+        self._host_pid = pid
+        changed = (previous is None or previous.pids != self.host_tree.pids
+                   or previous.error != self.host_tree.error)
+        if not changed:
+            return
         logger.info(
-            "Host process tree armed: pid=%s ancestors=%s protected=%d%s",
+            "Host process tree refreshed: pid=%s ancestors=%s protected=%d%s",
             pid, [self.host_tree.names.get(p, p) for p in self.host_tree.ancestors],
             len(self.host_tree.pids),
             " (TRUNCATED)" if self.host_tree.truncated else "",

@@ -21,7 +21,7 @@ BATCH_STEP_KINDS: frozenset[str] = frozenset({"element", "window"})
 
 # When a batch stops.
 #   failure    -- a step did not verify
-#   high_risk  -- a step classified as not batchable, stopped BEFORE it runs
+#   high_risk  -- a step classified as not batchable; this is checked in every mode
 #   both       -- either (default)
 # "never" is deliberately absent: it would execute an irreversible step inside a batch
 # with no chance to stop, which is the one thing the risk table exists to prevent.
@@ -42,10 +42,10 @@ class BatchActionsMixin:
         batch that re-implemented any of those would be a second, weaker copy of the
         safety layer, and the gap between the two is where the harm in ADR-0004 lives.
 
-        Classification happens *before* execution when the stop mode allows stopping on
-        risk. That costs a second path walk per step, which is why it is skipped when
-        the caller only asked to stop on failure: reading the level off the result is
-        free, but by then the step has already run.
+        Classification happens *before* execution for every step, whatever the stop
+        mode says. That costs a second path walk per step, but reading the level off
+        the result would be free only after the step had already run -- which is
+        exactly the window in which an irreversible action must not be allowed.
 
         Returns the full state either way -- which steps ran, which stopped the batch,
         what each element resolved to -- because a batch that only reports the failure
@@ -76,7 +76,6 @@ class BatchActionsMixin:
             return {"status": "error", "message": how}
 
         stop_on_failure = stop_on in ("failure", "both")
-        stop_on_risk = stop_on in ("high_risk", "both")
         # Tick before the first step, so the single observation at the end stabilises
         # against changes the batch caused rather than against whatever was already
         # happening when the frame was captured.
@@ -122,34 +121,32 @@ class BatchActionsMixin:
             base = {"hwnd": handle, "window_title": None, "class_name": None,
                     "allow_host_input": bool(step.get("allow_host_input", False))}
 
-            # --- classify before executing, but only when it can still stop the batch
-            level = None
-            if stop_on_risk:
-                dry = await self._run_batch_step(kind, step, base, dry_run=True)
-                level = dry.get("_risk")
-                if dry.get("status") == "refused":
-                    results.append({"index": index, "kind": kind, "status": "refused",
-                                    "message": dry.get("message", "")})
-                    stopped_at = index
-                    stop_reason = f"шаг {index}: отказ слоя безопасности"
-                    break
-                if level is not None and not level.batchable:
-                    results.append({
-                        "index": index, "kind": kind, "status": "stopped_before",
-                        "risk_level": level.level, "risk_reason": level.reason,
-                        "resolved_name": (dry.get("data") or {}).get("resolved_name", ""),
-                        "message": (f"шаг не исполнен: уровень {level.level} "
-                                    f"({level.reason}) не пакетируется"),
-                    })
-                    stopped_at = index
-                    stop_reason = (f"шаг {index}: уровень риска {level.level} "
-                                   f"остановил пакет до исполнения")
-                    break
+            # --- classify before executing, in every stop mode
+            dry = await self._run_batch_step(kind, step, base, dry_run=True)
+            level = dry.get("_risk")
+            if dry.get("status") == "refused":
+                results.append({"index": index, "kind": kind, "status": "refused",
+                                "guard": dry.get("guard", ""),
+                                "message": dry.get("message", "")})
+                stopped_at = index
+                stop_reason = f"шаг {index}: отказ слоя безопасности"
+                break
+            if level is not None and not level.batchable:
+                results.append({
+                    "index": index, "kind": kind, "status": "stopped_before",
+                    "risk_level": level.level, "risk_reason": level.reason,
+                    "resolved_name": (dry.get("data") or {}).get("resolved_name", ""),
+                    "message": (f"шаг не исполнен: уровень {level.level} "
+                                f"({level.reason}) не пакетируется"),
+                })
+                stopped_at = index
+                stop_reason = (f"шаг {index}: уровень риска {level.level} "
+                               f"остановил пакет до исполнения")
+                break
 
             res = await self._run_batch_step(kind, step, base, dry_run=False)
             dispatched += 1
-            if level is None:
-                level = res.pop("_risk", None)
+            level = res.pop("_risk", None) or level
             data = res.get("data") or {}
             ok = bool(data.get("ok"))
             verified = data.get("verified")

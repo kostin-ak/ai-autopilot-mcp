@@ -19,7 +19,7 @@ from autopilot.daemon.app import AutopilotDaemon
 from autopilot.platform import input_controller as ic
 from autopilot.platform.input_controller import ConfirmationRequest
 from autopilot.platform.uia_client import ActionResult
-from autopilot.safety import host_guard
+from autopilot.safety import confirmation, host_guard
 from autopilot.safety import risk as rk
 
 
@@ -368,3 +368,34 @@ class TestDaemonGate:
         assert out["guard"] == "physical_confirmation"
         assert sent == [], "no keystroke may reach the sensitive app"
         assert "Gmail" in ctrl.requests[0].description
+
+    def test_text_plus_benign_hotkey_cannot_bypass_the_gate(self, monkeypatch):
+        """`hotkey="right"` used to select the classification branch and let the
+        text be typed into a critical application without any physical approval."""
+        monkeypatch.setattr(config, "ACTION_HIGHLIGHTS", False)
+        monkeypatch.setattr(config, "SENSITIVE_CONFIRMATION_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(host_guard, "foreground_window", lambda: 42)
+        monkeypatch.setattr(host_guard, "pid_of_window", lambda _hwnd: 999)
+        monkeypatch.setattr(host_guard, "window_title", lambda _hwnd: "KeePass")
+        ctrl = FakeInput(approve=False)
+        sent = []
+        ctrl.type_text = lambda *_: sent.append("text")
+        ctrl.press_hotkey = lambda *_: sent.append("hotkey")
+        d = make_daemon(input_ctrl=ctrl)
+
+        out = asyncio.run(d._action_keyboard_action(
+            {"text": "master-password", "hotkey": "right", "capture": False}))
+        assert out["status"] == "refused"
+        assert out["guard"] == "physical_confirmation"
+        assert sent == []
+
+    def test_confirmation_required_is_independent_of_the_app(self, monkeypatch):
+        monkeypatch.setattr(config, "SENSITIVE_CONFIRMATION_TIMEOUT_S", 0.05)
+        ctrl = FakeInput(approve=False)
+        d = make_daemon(input_ctrl=ctrl)
+        level = rk.Risk(rk.IRREVERSIBLE, "shell", confirmation_required=True)
+        out = asyncio.run(confirmation.require_physical_confirmation(
+            input_ctrl=ctrl, overlay=d.overlay, trail=d.audit, level=level,
+            description="запуск cmd.exe", paused_message="пауза"))
+        assert out["status"] == "refused"
+        assert len(ctrl.requests) == 1

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 REVERSIBLE = "reversible"
 MEDIUM = "medium"
@@ -94,6 +95,24 @@ MEDIUM_VERBS = frozenset({"set_value", "set_range_value", "toggle", "write_termi
 # which is exactly the harm ADR-0004 was written about.
 COMMIT_KEYS = frozenset({"enter", "return"})
 
+# Executables whose arguments are themselves a program. Launching one with a caller-
+# supplied command line is not equivalent to opening Notepad, so it is not enough to
+# classify the launch by the image name alone.
+SHELL_LAUNCHERS = frozenset({
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "bash", "bash.exe", "sh", "sh.exe", "wsl", "wsl.exe",
+    "rundll32", "rundll32.exe", "mshta", "mshta.exe",
+    "wscript", "wscript.exe", "cscript", "cscript.exe",
+})
+
+# Console commands that destroy state. UIA names a button; here the only name
+# available before execution is the command line the caller wrote.
+TERMINAL_IRREVERSIBLE_STEMS = IRREVERSIBLE_STEMS + (
+    "del", "rm", "rmdir", "remove-item", "clear-content", "format-volume",
+    "stop-process", "taskkill", "shutdown", "reboot", "git push",
+    "git reset --hard", "git clean",
+)
+
 
 def _is_cyrillic(text: str) -> bool:
     return any("\u0400" <= ch <= "\u04ff" for ch in text)
@@ -124,6 +143,7 @@ def _compile(stems):
 
 _IRREVERSIBLE_RE = _compile(IRREVERSIBLE_STEMS)
 _REVERSIBLE_RE = _compile(REVERSIBLE_STEMS)
+_TERMINAL_IRREVERSIBLE_RE = _compile(TERMINAL_IRREVERSIBLE_STEMS)
 
 
 @dataclass
@@ -140,6 +160,9 @@ class Risk:
     control: str = ""
     app: str = ""
     critical_app: bool = False
+    # Independent of the application: shells and destructive console commands need
+    # the same physical gesture even when the window title looks harmless.
+    confirmation_required: bool = False
 
     @property
     def batchable(self) -> bool:
@@ -155,6 +178,32 @@ def _match(stem_patterns, text: str) -> str | None:
         if m:
             return m.group(0)
     return None
+
+
+def stricter(*risks: Risk | None) -> Risk:
+    """The strictest of several classified contributions to one action.
+
+    A keyboard request may carry both literal text and a hotkey. Classifying only the
+    hotkey lets a benign combination mask a write into a password manager, so the two
+    contributions have to be merged before the confirmation gate sees the result.
+    """
+    items = [item for item in risks if item is not None]
+    if not items:
+        return Risk(REVERSIBLE, "нет классифицируемого действия")
+    strongest = max(items, key=lambda item: _ORDER.get(item.level, 0))
+    verbs = ", ".join(dict.fromkeys(
+        item.verb for item in items if item.verb)) or strongest.verb
+    reasons = "; ".join(dict.fromkeys(
+        item.reason for item in items if item.reason))
+    return Risk(
+        level=strongest.level,
+        reason=reasons,
+        verb=verbs,
+        control=strongest.control,
+        app=strongest.app,
+        critical_app=any(item.critical_app for item in items),
+        confirmation_required=any(item.confirmation_required for item in items),
+    )
 
 
 def classify_action(verb: str, control_name: str = "", control_role: str = "",
@@ -205,27 +254,79 @@ def classify_hotkey(hotkey: str, app: str = "",
 
     Enter is the interesting case: on its own it is navigation, but in a critical
     application it is the send action, and the harm ADR-0004 describes is precisely
-    text typed into the wrong chat followed by Enter.
+    text typed into the wrong chat followed by Enter. Every other key combination in
+    a critical application is sensitive too: Ctrl+V can paste a password and Alt+F4
+    can discard work, so none of them may be treated as freely repeatable there.
     """
     keys = {k.strip().lower() for k in (hotkey or "").replace("+", " ").split() if k.strip()}
     app_l = (app or "").lower()
     critical = any(tok and tok in app_l for tok in critical_apps)
 
+    def critical_risk(level: str, reason: str) -> Risk:
+        return Risk(level, f"{reason}; приложение {app!r} в списке критичных",
+                    verb=hotkey, app=app, critical_app=True)
+
     if keys & COMMIT_KEYS:
         if critical:
-            return Risk(IRREVERSIBLE,
-                        f"Enter в критичном приложении {app!r} отправляет содержимое поля",
-                        verb=hotkey, app=app, critical_app=True)
+            return critical_risk(
+                IRREVERSIBLE, "Enter в критичном приложении отправляет содержимое поля")
         return Risk(MEDIUM, "Enter подтверждает или отправляет содержимое поля",
                     verb=hotkey, app=app)
     if keys & {"f4"} and "alt" in keys:
+        if critical:
+            return critical_risk(MEDIUM, "Alt+F4 закрывает окно и может потерять несохранённое")
         return Risk(MEDIUM, "Alt+F4 закрывает окно и может потерять несохранённое",
                     verb=hotkey, app=app)
     if "delete" in keys or ("d" in keys and "ctrl" in keys and "shift" in keys):
+        if critical:
+            return critical_risk(IRREVERSIBLE, "Delete уничтожает выделенное")
         return Risk(IRREVERSIBLE, "Delete уничтожает выделенное",
                     verb=hotkey, app=app)
+    if critical:
+        return critical_risk(MEDIUM, "клавиши изменяют состояние критичного приложения")
     return Risk(REVERSIBLE, "комбинация не подтверждает и не уничтожает состояние",
                 verb=hotkey, app=app)
+
+
+def classify_launch(path: str, app: str = "",
+                    critical_apps: tuple[str, ...] = ()) -> Risk:
+    """Levels an executable launch before any process is created."""
+    name = Path(str(path or "")).name.casefold()
+    app_l = (app or name).lower()
+    critical = any(tok and tok in app_l for tok in critical_apps)
+    if name in SHELL_LAUNCHERS:
+        return Risk(
+            IRREVERSIBLE,
+            f"запуск {name!r} даёт произвольную командную строку оболочки",
+            verb="launch_app", app=app or name, critical_app=critical,
+            confirmation_required=True,
+        )
+    if critical:
+        return Risk(MEDIUM, f"запуск критичного приложения {app or name!r}",
+                    verb="launch_app", app=app or name, critical_app=True)
+    return Risk(MEDIUM, f"запуск приложения {name or '?'!r} изменяет состояние рабочего стола",
+                verb="launch_app", app=app or name)
+
+
+def classify_terminal(text: str, app: str = "",
+                      critical_apps: tuple[str, ...] = ()) -> Risk:
+    """Levels a console command from its text, before anything is typed."""
+    command = str(text or "")
+    app_l = (app or "").lower()
+    critical = any(tok and tok in app_l for tok in critical_apps)
+    hit = _match(_TERMINAL_IRREVERSIBLE_RE, command)
+    if hit:
+        return Risk(
+            IRREVERSIBLE,
+            f"команда терминала содержит {hit!r} — разрушительное действие",
+            verb="write_terminal", app=app, critical_app=critical,
+            confirmation_required=True,
+        )
+    if critical:
+        return Risk(MEDIUM, f"ввод в терминал критичного приложения {app!r}",
+                    verb="write_terminal", app=app, critical_app=True)
+    return Risk(MEDIUM, "ввод в терминал может выполнить команду при Enter",
+                verb="write_terminal", app=app)
 
 
 def classify_click(app: str = "", critical_apps: tuple[str, ...] = ()) -> Risk:
