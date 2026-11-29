@@ -59,7 +59,6 @@ class TestVirtualDesktopApartments:
         monkeypatch.setitem(sys.modules, "comtypes", fake)
         monkeypatch.setitem(sys.modules, "comtypes.client", client)
         monkeypatch.setattr(vd.sys, "platform", "win32")
-        monkeypatch.setattr(vd, "_interface", None)
         monkeypatch.setattr(vd, "_build_interface", lambda: object())
         monkeypatch.setattr(vd, "_unavailable", False)
         monkeypatch.setattr(vd, "_local", threading.local())

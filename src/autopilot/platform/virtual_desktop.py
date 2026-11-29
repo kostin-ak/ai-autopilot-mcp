@@ -32,7 +32,6 @@ IID_IVIRTUAL_DESKTOP_MANAGER = "{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}"
 
 _local = threading.local()
 _unavailable = False
-_interface = None
 
 
 def _build_interface():
@@ -68,10 +67,11 @@ def manager():
     A COM object created in one apartment cannot be used from another. The daemon
     calls this from a worker thread pool, so one global manager meant every thread
     after the first was invoking an STA proxy from the wrong apartment. Each thread
-    gets its own object and its own CoInitialize; the interface *type* is shared
-    because it carries no apartment state.
+    gets its own object, its own CoInitialize, and its own generated interface
+    class. Sharing a COM proxy type across apartments is no safer than sharing
+    the object itself.
     """
-    global _interface, _unavailable
+    global _unavailable
     if _unavailable:
         return None
     if sys.platform != "win32":
@@ -85,10 +85,12 @@ def manager():
         from comtypes.client import CreateObject
 
         comtypes.CoInitialize()
-        if _interface is None:
-            _interface = _build_interface()
+        # The generated interface class belongs to the apartment that created it,
+        # just like the object. Rebuild it per thread instead of sharing a proxy
+        # type across pools.
+        iface = _build_interface()
         _local.manager = CreateObject(
-            CLSID_VIRTUAL_DESKTOP_MANAGER, interface=_interface)
+            CLSID_VIRTUAL_DESKTOP_MANAGER, interface=iface)
         logger.info("virtual desktop manager available")
         return _local.manager
     except Exception as exc:
