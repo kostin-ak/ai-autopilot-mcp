@@ -105,6 +105,12 @@ MCP (валидация типов, форматирование ответа); 
   `opencode mcp list` показывает `desktop-autopilot connected`; прямой stdio-handshake
   с `src/autopilot/gateway/stdio.py` возвращает 42 инструмента, 0 дубликатов,
   включая `get_browser_page_context`, `take_control` и `execute_batch`.
+- **Каталог после `0.2.1-beta` проверен 2026-11-29.** Сервис OpenCode и демон
+  перезапущены; `opencode mcp list` показывает `desktop-autopilot connected`.
+  Прямой stdio-handshake снова вернул 42 инструмента, 0 дубликатов, при этом
+  описания `take_control` и `reset_user_override` содержат новую политику паузы.
+  Метаданные editable-установки обновлены с `1.1.0b0` до `0.2.1b0`. Прогоны CI
+  `46235127220` и релиза `46235140863` зелёные, Release `v0.2.1-beta` помечен Latest.
 - **Флак классификации цели закрыт 2026-11-29.** CI упал на
   `test_large_window_with_nothing_usable_is_opaque`: на медленном раннере стоимость
   обхода превысила 2000 мкс/узел, и проверка `expensive` перебила структурный
