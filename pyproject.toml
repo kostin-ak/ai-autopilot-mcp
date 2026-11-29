@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 name = "ai-autopilot-mcp"
 # First public tag is v0.1.0-beta, per the operator: the project is honest about not
 # being past a beta yet. verify-tag in release.yml checks the tag against this value.
-version = "0.2.0-beta"
+version = "0.2.1-beta"
 description = "Desktop autopilot MCP server: UIA-first semantic control with pixel fallback, HUD overlay, and human-override detection"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
